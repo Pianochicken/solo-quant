@@ -60,7 +60,7 @@ Self-contained, strictly causal 1D secular cycle engine (`api/core/macro_cycle.p
   - **Entries** (10-bar post-exit cooldown, `0.95x` notional): `BEAR_BOTTOM_V16` (180d adaptive DD `0.30..0.52` or `<= 0.78*EMA200` + `RSI10d <= 33` -> `EMA20 > EMA50`, rising `EMA50`, breakout), `REGIONAL_BOTTOM_V16` (`EMA50 > EMA200`, rising `EMA200`, 90d dip -> reclaim `EMA50` & 20d high), `STAGE2_IGNITION_V16` (`EMA20 > EMA50 > EMA200` aligned + 60d breakout below `1.40x EMA200`).
   - **Exits**: Early-only pre-close `BASE_INVALIDATION_V16` (`max(entry - 3*ATR14, low20 * 0.98)`, automatically disabled forever once trade gain reaches `+25%`), adaptive Mayer-Multiple euphoria exit `EUPHORIA_TOP_V16` (peak gain `>= +45%`, `mayer_10d >= clip(1 + 12*atr_pct_med60, 1.55, 2.20)`, ext ATR `>= 5.5`, `RSI >= 76` within 30d -> close `< EMA20` & `< 20d low`), and `REGIME_BEAR_EXIT_V16` (`close < EMA50`, `EMA20 < EMA50`, `< 30d low`, and `< EMA200` or falling `EMA50`).
 - **UI-Only Left-Side Derivative Context**: Because Phase 1.6 `H4` proved adding hard derivative gates produced identical `28` trades (`p = 1.0000`), `coin_oi_dd_60d`, `coin_oi_pct_180d`, `fr_7d_mean_pct`, and `lsur_z_90d` are computed causally for UI badges and Telegram alert context without blocking price signals.
-- **Full-History Fetcher Guard & Tiered Caching (`api/core/fetcher.py`, `api/main.py`)**: `_full_history_exhausted`, `_funding_history_exhausted`, and derivative `_history_exhausted` (6h cooldowns) prevent repeated pagination loops when requesting deep lookbacks (`limit=1800`) or missing exchange depth; per-key singleflight `_get_sync_lock` and limit-aware `_last_sync` TTLs (`1D` derivatives `300s`, sub-daily derivatives `60s`, minute `30s`, OHLCV `5s`, funding `300s`) coalesce burst polls, `fetch_market_data()` fetches OHLCV & funding concurrently, and `_get_market_data_impl()` deduplicates concurrent `1D` derivative fetches with `include_orderbook=False` default.
+- **Full-History Fetcher Guard, Tiered Caching & Lightweight SQL (`api/db/crud.py`, `api/core/fetcher.py`, `api/main.py`)**: `_full_history_exhausted`, `_funding_history_exhausted`, and derivative `_history_exhausted` (6h cooldowns) prevent repeated pagination loops when requesting deep lookbacks (`limit=1800`) or missing exchange depth; per-key singleflight `_get_sync_lock` and limit-aware `_last_sync` TTLs (`1D` derivatives `300s`, sub-daily derivatives `60s`, minute `30s`, OHLCV `5s`, funding `300s`) coalesce burst polls. Step 1 gap checks use `crud.get_market_data_stats()` (`COUNT/MIN/MAX` over latest-N subquery) and Step 3 series reads use `crud.get_market_data_columns()` / `get_funding_rate_columns()` column projections instead of full ORM row hydration; `fetch_market_data()` runs OHLCV & funding fetches concurrently, and `_get_market_data_impl()` deduplicates concurrent `1D` derivative fetches with `include_orderbook=False` default and `GZipMiddleware(minimum_size=1000)`.
 
 ### 2.2 Signal Notification System (Telegram v8 + Daily 1D Macro Cycle)
 Dual event-driven notification pipelines embedded within the FastAPI container (`api/core/notifier.py` + `api/core/signal_scanner.py`):
@@ -134,8 +134,8 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 ## 4. Current Development Focus (The "Next")
 ### Goal: Incremental 4-Layer Performance Optimization (Zero-Behavior-Change) & Dual-Mode Monitoring
 
-**Context**: Solo-Quant is at **v0.8.1** (**Dual-Mode Terminal + Layer 1 Performance Optimization**):
-- Data ingestion, cross-exchange aggregation, and Layer 1 caching/dedup live (`_history_exhausted`, tiered `_last_sync` TTLs, singleflight locks, parallel OHLCV/funding, 1D derivative dedup, causal BTC live history cache, `include_orderbook=False` default). Warm HTTP latency dropped to `254–705 ms` (`117 passed` tests).
+**Context**: Solo-Quant is at **v0.8.2** (**Dual-Mode Terminal + Performance Layers 1–2**):
+- Data ingestion, cross-exchange aggregation, Layer 1 caching/dedup, and Layer 2 lightweight SQL (`get_market_data_stats`, `get_market_data_columns`, `get_funding_rate_columns`) + `GZipMiddleware` live. Warm HTTP latency dropped to **`205–449 ms`** with **81.9%–84.5%** wire size reduction (`121 passed` tests).
 - Backtest engine look-ahead bias eliminated; MFE/MAE, slippage, and `FundingRate` PnL integrated across both v8 and Macro Cycle modes.
 - IndicatorEngine v8 pruned via Walk-Forward OOS (`is_hype` hacks deleted, `lsur` retained) alongside self-contained pure-price `Cycle_P_v16_1d` (`4/5 PASS` / `VALIDATED_PRICE_CYCLE`).
 - Dual Telegram scanners active (15-min `1h/4h` v8 + daily `00:05 UTC` `1d` Macro Cycle, both strictly closed-candle confirmed).
@@ -149,12 +149,12 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 - Phase E: Empirical Risk Profile Calibration & Red-Team Audit / OOS Pruning (`v0.7.0`)
 - Phase F: Macro Cycle Research (`Phase 1 -> 1.5 -> 1.6 Cycle_P_v16_1d`) & Dual-Mode Production Integration (`v0.8.0`)
 - Phase G (Layer 1/4): Fetcher Tiered Caching, Exhaustion Guards & API Orchestration Dedup (`v0.8.1`)
+- Phase G (Layer 2/4): DB SQL Aggregation, Column Projections & HTTP GZip Compression (`v0.8.2`)
 
-### 4.2 Next Goals (Performance Layers 2–4 & Phase 6+)
-1. **Performance Release 2/4 (Layer 2)**: PostgreSQL SQL aggregation (`COUNT/MIN/MAX`) + column projection queries (`api/db/crud.py`, `api/core/fetcher.py`) and FastAPI `GZipMiddleware` (`api/main.py`).
-2. **Performance Release 3/4 (Layer 3)**: Python/Pandas hot-path vectorization (`iterrows()` / `inplace=True` removal in `fetcher.py`, `indicators.py`, `macro_cycle.py`, `macro_cycle_backtester.py`) and precomputed regime history reuse.
-3. **Performance Release 4/4 (Layer 4)**: Frontend `document.visibilityState` polling throttling (`web/app/page.tsx`), targeted `shiftTimes` (`web/lib/api.ts`), and `AdvancedChart.tsx` redundant redraw prevention (`docker compose up -d --build nextjs`).
-4. **Monitor Daily `00:05 UTC` Macro Cycle Alerts & Portfolio Sizing**: Track live closed 1D signals across BTC/ETH/SOL/HYPE/CC and optionally evaluate cross-asset volatility-targeted sizing.
+### 4.2 Next Goals (Performance Layers 3–4 & Phase 6+)
+1. **Performance Release 3/4 (Layer 3)**: Python/Pandas hot-path vectorization (`iterrows()` / `inplace=True` removal in `fetcher.py`, `indicators.py`, `macro_cycle.py`, `macro_cycle_backtester.py`) and precomputed regime history reuse.
+2. **Performance Release 4/4 (Layer 4)**: Frontend `document.visibilityState` polling throttling (`web/app/page.tsx`), targeted `shiftTimes` (`web/lib/api.ts`), and `AdvancedChart.tsx` redundant redraw prevention (`docker compose up -d --build nextjs`).
+3. **Monitor Daily `00:05 UTC` Macro Cycle Alerts & Portfolio Sizing**: Track live closed 1D signals across BTC/ETH/SOL/HYPE/CC and optionally evaluate cross-asset volatility-targeted sizing.
 
 ---
 
@@ -163,10 +163,10 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 
 「請扮演一位資深的全端工程師及加密貨幣分析師。請先閱讀 `SKILL.md` 與 `AI_HANDOFF.md` 以了解專案架構、核心理念與避坑規則。
 
-目前系統位於 **Solo-Quant v0.8.1**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6，以及效能優化 **Layer 1/4**；`117 passed`）。
+目前系統位於 **Solo-Quant v0.8.2**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6，以及效能優化 **Layer 1/4 + Layer 2/4**；`121 passed`）。
 
-**任務：依序推進零功能改動效能優化 Layer 2 -> 4，並持續追蹤雙模式品質**
-1. 若使用者要求繼續效能優化，依序執行 **Layer 2**（DB SQL 聚合與投影 + `GZipMiddleware`）、**Layer 3**（Pandas 向量化 + regime 重複計算移除）、**Layer 4**（前端頁面不可見節流 + `shiftTimes`／重繪優化），每層獨立測試與推版。
+**任務：依序推進零功能改動效能優化 Layer 3 -> 4，並持續追蹤雙模式品質**
+1. 若使用者要求繼續效能優化，依序執行 **Layer 3**（Pandas 向量化 + regime 重複計算移除）、**Layer 4**（前端頁面不可見節流 + `shiftTimes`／重繪優化），每層獨立測試與推版。
 2. 遵循開發鐵則：零數值／訊號差異、零未來函數、嚴守 `strategy_mode="legacy_v8"`、`lsur_source="lsur"` 與 `allow_live_btc_cache=False` 隔離，修改 `web/` 後務必重建 `nextjs` 容器。」
 
 

@@ -1,9 +1,9 @@
 import logging
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 from datetime import datetime
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy import desc, asc, text
+from sqlalchemy import desc, asc, func, text
 from .models import MarketDataPoint, FundingRate
 
 logger = logging.getLogger(__name__)
@@ -168,6 +168,101 @@ def get_market_data(
         query = query.limit(limit)
         
     return query.order_by(asc(MarketDataPoint.timestamp)).all()
+
+
+def _coerce_dt(val) -> Optional[datetime]:
+    if val is None or isinstance(val, datetime):
+        return val
+    if isinstance(val, str):
+        return datetime.fromisoformat(val)
+    return val
+
+
+def get_market_data_stats(
+    db: Session,
+    symbol: str,
+    timeframe: str,
+    exchange: str = "okx",
+    limit: int = 100,
+    require_ohlcv: bool = False,
+    require_column: Optional[str] = None,
+) -> Tuple[int, Optional[datetime], Optional[datetime]]:
+    """
+    Lightweight SQL aggregation over the latest-N chronological window.
+    Returns (count, min_timestamp, max_timestamp) without hydrating full ORM rows.
+    """
+    tf_norm = str(timeframe).lower()
+    subq = db.query(MarketDataPoint.timestamp.label("ts")).filter(
+        MarketDataPoint.symbol == symbol,
+        MarketDataPoint.timeframe == tf_norm,
+        MarketDataPoint.exchange == exchange,
+    )
+    if require_ohlcv:
+        subq = subq.filter(MarketDataPoint.open.isnot(None))
+    if require_column and hasattr(MarketDataPoint, require_column):
+        subq = subq.filter(getattr(MarketDataPoint, require_column).isnot(None))
+
+    if limit:
+        subq = subq.order_by(desc(MarketDataPoint.timestamp)).limit(limit)
+
+    sub = subq.subquery()
+    count_val, min_ts, max_ts = db.query(
+        func.count(sub.c.ts),
+        func.min(sub.c.ts),
+        func.max(sub.c.ts),
+    ).one()
+    return int(count_val or 0), _coerce_dt(min_ts), _coerce_dt(max_ts)
+
+
+def get_market_data_columns(
+    db: Session,
+    symbol: str,
+    timeframe: str,
+    columns: Sequence[str],
+    exchange: str = "okx",
+    limit: int = 100,
+    require_ohlcv: bool = False,
+    require_column: Optional[str] = None,
+) -> List[Tuple]:
+    """
+    Column-projected read of market data points ordered chronologically (ascending timestamp).
+    """
+    tf_norm = str(timeframe).lower()
+    col_objs = [getattr(MarketDataPoint, c) for c in columns]
+    query = db.query(*col_objs).filter(
+        MarketDataPoint.symbol == symbol,
+        MarketDataPoint.timeframe == tf_norm,
+        MarketDataPoint.exchange == exchange,
+    )
+    if require_ohlcv:
+        query = query.filter(MarketDataPoint.open.isnot(None))
+    if require_column and hasattr(MarketDataPoint, require_column):
+        query = query.filter(getattr(MarketDataPoint, require_column).isnot(None))
+
+    if limit:
+        rows = query.order_by(desc(MarketDataPoint.timestamp)).limit(limit).all()
+        rows.reverse()
+        return rows
+
+    return query.order_by(asc(MarketDataPoint.timestamp)).all()
+
+
+def get_funding_rate_columns(
+    db: Session,
+    symbol: str,
+    exchange: str = "okx",
+    limit: int = 300,
+) -> List[Tuple]:
+    """
+    Column-projected read of latest funding rate (timestamp, funding_rate) pairs.
+    """
+    query = db.query(FundingRate.timestamp, FundingRate.funding_rate).filter(
+        FundingRate.symbol == symbol,
+        FundingRate.exchange == exchange,
+    ).order_by(desc(FundingRate.timestamp))
+    if limit:
+        query = query.limit(limit)
+    return query.all()
 
 def upsert_funding_rates(db: Session, records: List[dict]):
     """

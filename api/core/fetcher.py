@@ -91,6 +91,11 @@ class DataFetcher:
         aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
         return int(aware.timestamp())
 
+    @staticmethod
+    def _dt_to_float_sec(dt: datetime) -> float:
+        aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        return aware.timestamp()
+
     def fetch_market_data(self, symbol: str, timeframe: str = '1d', limit: int = 90) -> Dict:
         """
         Fetches OHLCV (Spot) and Funding Rate (Perp) History.
@@ -122,20 +127,18 @@ class DataFetcher:
 
                 # Step 1: Check cache gap in a short-lived DB session
                 with SessionLocal() as db:
-                    db_ohlcv = crud.get_market_data(db, symbol=db_symbol, timeframe=timeframe, exchange="okx", limit=limit, require_ohlcv=True)
-                    db_ohlcv_pts = [
-                        (x.timestamp.timestamp(), x.open, x.high, x.low, x.close, x.volume)
-                        for x in db_ohlcv if x.open is not None
-                    ]
+                    db_count, first_dt, latest_dt = crud.get_market_data_stats(
+                        db, symbol=db_symbol, timeframe=timeframe, exchange="okx", limit=limit, require_ohlcv=True
+                    )
                     
-                is_full_fetch = len(db_ohlcv_pts) < limit
+                is_full_fetch = db_count < limit
                 has_timeline_gap = False
                 
                 # Calculate missing candles to fill any time gaps
                 missed_candles = 10
-                if db_ohlcv_pts:
-                    latest_ts = db_ohlcv_pts[-1][0]
-                    first_ts = db_ohlcv_pts[0][0]
+                if db_count > 0 and first_dt is not None and latest_dt is not None:
+                    latest_ts = self._dt_to_float_sec(latest_dt)
+                    first_ts = self._dt_to_float_sec(first_dt)
                     now_ts = time.time()
                     
                     tf_sec = 60
@@ -147,7 +150,7 @@ class DataFetcher:
                     
                     diff = now_ts - latest_ts
                     span = latest_ts - first_ts
-                    expected_span = (len(db_ohlcv_pts) - 1) * tf_sec
+                    expected_span = (db_count - 1) * tf_sec
                     
                     # If there's a gap in the timeline (actual span > expected span), fetch the full limit again to patch it
                     if span > expected_span + tf_sec:
@@ -159,7 +162,7 @@ class DataFetcher:
                         missed_candles = max(10, min(calc_missed, limit))
 
                 # Avoid repeated full-history pagination storms when requested limit exceeds asset listing history
-                if is_full_fetch and not has_timeline_gap and len(db_ohlcv_pts) > 0:
+                if is_full_fetch and not has_timeline_gap and db_count > 0:
                     exhausted_at = self._full_history_exhausted.get((db_symbol, timeframe), 0.0)
                     if (time.time() - exhausted_at) < 21600.0:
                         is_full_fetch = False
@@ -304,23 +307,30 @@ class DataFetcher:
 
         # Step 3: Read final series in a short-lived DB session
         with SessionLocal() as db:
-            final_ohlcv = crud.get_market_data(db, symbol=db_symbol, timeframe=timeframe, exchange="okx", limit=limit, require_ohlcv=True)
+            final_ohlcv = crud.get_market_data_columns(
+                db,
+                symbol=db_symbol,
+                timeframe=timeframe,
+                columns=("timestamp", "open", "high", "low", "close", "volume"),
+                exchange="okx",
+                limit=limit,
+                require_ohlcv=True,
+            )
             price_data = [
                 {
-                    "time": self._dt_to_sec(x.timestamp),
-                    "open": x.open, "high": x.high, "low": x.low, "close": x.close, "volume": x.volume
+                    "time": self._dt_to_sec(ts),
+                    "open": o, "high": h, "low": l, "close": c, "volume": v
                 }
-                for x in final_ohlcv if x.open is not None
+                for ts, o, h, l, c, v in final_ohlcv if o is not None
             ]
             latest_funding_records = []
             if price_data:
-                latest_funding = db.query(crud.FundingRate).filter(
-                    crud.FundingRate.symbol == funding_symbol, 
-                    crud.FundingRate.exchange == 'okx'
-                ).order_by(crud.FundingRate.timestamp.desc()).limit(limit * 3).all()
+                latest_funding = crud.get_funding_rate_columns(
+                    db, symbol=funding_symbol, exchange="okx", limit=limit * 3
+                )
                 latest_funding_records = [
-                    {"timestamp": self._dt_to_sec(x.timestamp) * 1000, "fundingRate": x.funding_rate}
-                    for x in latest_funding
+                    {"timestamp": self._dt_to_sec(ts) * 1000, "fundingRate": fr}
+                    for ts, fr in latest_funding
                 ]
 
         funding_data = []
@@ -375,7 +385,7 @@ class DataFetcher:
             if not self._is_sync_fresh(sync_key, query_limit, sync_ttl):
                 # Step 1: Check cache gap in a short-lived DB session
                 with SessionLocal() as db:
-                    db_bin_raw = crud.get_market_data(
+                    db_count, first_dt, latest_dt = crud.get_market_data_stats(
                         db,
                         symbol=db_symbol,
                         timeframe=p_lower,
@@ -383,20 +393,19 @@ class DataFetcher:
                         limit=query_limit,
                         require_column="taker_buy_vol",
                     )
-                    db_bin_pts = [x.timestamp.timestamp() for x in db_bin_raw]
 
-                is_full_fetch = len(db_bin_pts) < query_limit
+                is_full_fetch = db_count < query_limit
                 has_timeline_gap = False
                 missed_candles = 20 * tf_ratio
-                if db_bin_pts:
-                    latest_ts = db_bin_pts[-1]
-                    first_ts = db_bin_pts[0]
+                if db_count > 0 and first_dt is not None and latest_dt is not None:
+                    latest_ts = self._dt_to_float_sec(latest_dt)
+                    first_ts = self._dt_to_float_sec(first_dt)
                     now_ts = time.time()
                     
                     raw_step_sec = 3600 if p_lower in ['1h', '2h', '4h', '6h', '8h', '12h'] else period_seconds
                     diff = now_ts - latest_ts
                     span = latest_ts - first_ts
-                    expected_span = (len(db_bin_pts) - 1) * raw_step_sec
+                    expected_span = (db_count - 1) * raw_step_sec
                     
                     if span > expected_span + raw_step_sec:
                         is_full_fetch = True
@@ -406,7 +415,7 @@ class DataFetcher:
                         calc_missed = int((diff // raw_step_sec) + 2)
                         missed_candles = max(20 * tf_ratio, min(calc_missed, query_limit))
 
-                if is_full_fetch and not has_timeline_gap and len(db_bin_pts) > 0:
+                if is_full_fetch and not has_timeline_gap and db_count > 0:
                     exhausted_at = self._history_exhausted.get(sync_key, 0.0)
                     if (time.time() - exhausted_at) < 21600.0:
                         is_full_fetch = False
@@ -461,17 +470,18 @@ class DataFetcher:
 
         # Step 3: Read final series in a short-lived DB session
         with SessionLocal() as db:
-            bin_data = crud.get_market_data(
+            bin_data = crud.get_market_data_columns(
                 db,
                 symbol=db_symbol,
                 timeframe=p_lower,
+                columns=("timestamp", "taker_sell_vol", "taker_buy_vol"),
                 exchange="binance",
                 limit=query_limit,
                 require_column="taker_buy_vol",
             )
             raw_bin_records = [
-                { "time": self._dt_to_sec(x.timestamp), "sell_vol": x.taker_sell_vol or 0, "buy_vol": x.taker_buy_vol or 0 }
-                for x in bin_data
+                {"time": self._dt_to_sec(ts), "sell_vol": sell_v or 0, "buy_vol": buy_v or 0}
+                for ts, sell_v, buy_v in bin_data
             ]
 
         df_bin = pd.DataFrame(raw_bin_records)
@@ -594,7 +604,7 @@ class DataFetcher:
             if not self._is_sync_fresh(sync_key, query_limit, sync_ttl):
                 # Step 1: Check cache gap in a short-lived DB session
                 with SessionLocal() as db:
-                    db_okx_raw = crud.get_market_data(
+                    db_count, first_dt, latest_dt = crud.get_market_data_stats(
                         db,
                         symbol=db_symbol,
                         timeframe=p_lower,
@@ -602,20 +612,19 @@ class DataFetcher:
                         limit=query_limit,
                         require_column="open_interest",
                     )
-                    db_okx_pts = [x.timestamp.timestamp() for x in db_okx_raw]
 
-                is_full_fetch = len(db_okx_pts) < query_limit
+                is_full_fetch = db_count < query_limit
                 has_timeline_gap = False
                 missed_candles = 20 * tf_ratio
-                if db_okx_pts:
-                    latest_ts = db_okx_pts[-1]
-                    first_ts = db_okx_pts[0]
+                if db_count > 0 and first_dt is not None and latest_dt is not None:
+                    latest_ts = self._dt_to_float_sec(latest_dt)
+                    first_ts = self._dt_to_float_sec(first_dt)
                     now_ts = time.time()
                     
                     tf_sec = period_seconds
                     diff = now_ts - latest_ts
                     span = latest_ts - first_ts
-                    expected_span = (len(db_okx_pts) - 1) * tf_sec
+                    expected_span = (db_count - 1) * tf_sec
                     
                     if span > expected_span + tf_sec:
                         is_full_fetch = True
@@ -625,7 +634,7 @@ class DataFetcher:
                         calc_missed = int((diff // tf_sec) + 2)
                         missed_candles = max(20 * tf_ratio, min(calc_missed, query_limit))
 
-                if is_full_fetch and not has_timeline_gap and len(db_okx_pts) > 0:
+                if is_full_fetch and not has_timeline_gap and db_count > 0:
                     exhausted_at = self._history_exhausted.get(sync_key, 0.0)
                     if (time.time() - exhausted_at) < 21600.0:
                         is_full_fetch = False
@@ -745,25 +754,27 @@ class DataFetcher:
 
         # Step 3: Read final series in a short-lived DB session
         with SessionLocal() as db:
-            okx_data = crud.get_market_data(
+            okx_data = crud.get_market_data_columns(
                 db,
                 symbol=db_symbol,
                 timeframe=p_lower,
+                columns=("timestamp", "open_interest"),
                 exchange="okx",
                 limit=query_limit,
                 require_column="open_interest",
             )
-            bin_data = crud.get_market_data(
+            bin_data = crud.get_market_data_columns(
                 db,
                 symbol=db_symbol,
                 timeframe=p_lower,
+                columns=("timestamp", "open_interest"),
                 exchange="binance",
                 limit=query_limit,
                 require_column="open_interest",
             )
 
-            raw_okx_records = [{ "time": self._dt_to_sec(x.timestamp), "value": x.open_interest or 0 } for x in okx_data if x.open_interest is not None]
-            raw_bin_records = [{ "time": self._dt_to_sec(x.timestamp), "value": x.open_interest or 0 } for x in bin_data if x.open_interest is not None]
+            raw_okx_records = [{"time": self._dt_to_sec(ts), "value": oi or 0} for ts, oi in okx_data if oi is not None]
+            raw_bin_records = [{"time": self._dt_to_sec(ts), "value": oi or 0} for ts, oi in bin_data if oi is not None]
 
         # Step 4: In-memory alignment and causal scaling
         df_okx = pd.DataFrame(raw_okx_records)
@@ -865,7 +876,7 @@ class DataFetcher:
             if not self._is_sync_fresh(sync_key, limit, sync_ttl):
                 # Step 1: Check cache gap in a short-lived DB session
                 with SessionLocal() as db:
-                    db_okx_raw = crud.get_market_data(
+                    db_count, first_dt, latest_dt = crud.get_market_data_stats(
                         db,
                         symbol=db_symbol,
                         timeframe=p_lower,
@@ -873,14 +884,13 @@ class DataFetcher:
                         limit=limit,
                         require_column="long_short_ratio",
                     )
-                    db_okx_pts = [x.timestamp.timestamp() for x in db_okx_raw]
 
-                is_full_fetch = len(db_okx_pts) < limit
+                is_full_fetch = db_count < limit
                 has_timeline_gap = False
                 missed_candles = 20
-                if db_okx_pts:
-                    latest_ts = db_okx_pts[-1]
-                    first_ts = db_okx_pts[0]
+                if db_count > 0 and first_dt is not None and latest_dt is not None:
+                    latest_ts = self._dt_to_float_sec(latest_dt)
+                    first_ts = self._dt_to_float_sec(first_dt)
                     now_ts = time.time()
                     
                     tf_sec = 300
@@ -890,7 +900,7 @@ class DataFetcher:
                     
                     diff = now_ts - latest_ts
                     span = latest_ts - first_ts
-                    expected_span = (len(db_okx_pts) - 1) * tf_sec
+                    expected_span = (db_count - 1) * tf_sec
                     
                     if span > expected_span + tf_sec:
                         is_full_fetch = True
@@ -900,7 +910,7 @@ class DataFetcher:
                         calc_missed = int((diff // tf_sec) + 2)
                         missed_candles = max(20, min(calc_missed, limit))
 
-                if is_full_fetch and not has_timeline_gap and len(db_okx_pts) > 0:
+                if is_full_fetch and not has_timeline_gap and db_count > 0:
                     exhausted_at = self._history_exhausted.get(sync_key, 0.0)
                     if (time.time() - exhausted_at) < 21600.0:
                         is_full_fetch = False
@@ -993,24 +1003,26 @@ class DataFetcher:
 
         # Step 3: Read final series in a short-lived DB session
         with SessionLocal() as db:
-            okx_data = crud.get_market_data(
+            okx_data = crud.get_market_data_columns(
                 db,
                 symbol=db_symbol,
                 timeframe=p_lower,
+                columns=("timestamp", "long_short_ratio"),
                 exchange="okx",
                 limit=limit,
                 require_column="long_short_ratio",
             )
-            bin_data = crud.get_market_data(
+            bin_data = crud.get_market_data_columns(
                 db,
                 symbol=db_symbol,
                 timeframe=p_lower,
+                columns=("timestamp", "long_short_ratio"),
                 exchange="binance",
                 limit=limit,
                 require_column="long_short_ratio",
             )
-            raw_okx_records = [{ "time": self._dt_to_sec(x.timestamp), "value": x.long_short_ratio or 0 } for x in okx_data if x.long_short_ratio is not None]
-            raw_bin_records = [{ "time": self._dt_to_sec(x.timestamp), "value": x.long_short_ratio or 0 } for x in bin_data if x.long_short_ratio is not None]
+            raw_okx_records = [{"time": self._dt_to_sec(ts), "value": lsr or 0} for ts, lsr in okx_data if lsr is not None]
+            raw_bin_records = [{"time": self._dt_to_sec(ts), "value": lsr or 0} for ts, lsr in bin_data if lsr is not None]
 
         # Step 4: In-memory alignment and causal overlap ratio scaling
         df_okx = pd.DataFrame(raw_okx_records)
@@ -1116,7 +1128,7 @@ class DataFetcher:
             if not self._is_sync_fresh(sync_key, query_limit, sync_ttl):
                 # Step 1: Check cache gap in a short-lived DB session
                 with SessionLocal() as db:
-                    db_bin_raw = crud.get_market_data(
+                    db_count, _, latest_dt = crud.get_market_data_stats(
                         db,
                         symbol=db_symbol,
                         timeframe=p_lower,
@@ -1124,12 +1136,11 @@ class DataFetcher:
                         limit=query_limit,
                         require_column="top_ls_position_ratio",
                     )
-                    db_bin_pts = [x.timestamp.timestamp() for x in db_bin_raw]
 
                 min_backfill_count = 25 if binance_period == '1d' else min(query_limit, 500)
                 now_ts = time.time()
-                is_full_fetch = (not db_bin_pts) or (len(db_bin_pts) < min_backfill_count)
-                if is_full_fetch and len(db_bin_pts) > 0:
+                is_full_fetch = (db_count == 0) or (db_count < min_backfill_count)
+                if is_full_fetch and db_count > 0:
                     exhausted_at = self._history_exhausted.get(sync_key, 0.0)
                     if (now_ts - exhausted_at) < 21600.0:
                         is_full_fetch = False
@@ -1137,8 +1148,8 @@ class DataFetcher:
                 if is_full_fetch:
                     limit_to_fetch = min(max(query_limit, 500), 1000)
                 else:
-                    diff = (now_ts - db_bin_pts[-1]) if db_bin_pts else 0.0
-                    if not db_bin_pts or diff < raw_step_sec * 3:
+                    diff = (now_ts - self._dt_to_float_sec(latest_dt)) if (db_count > 0 and latest_dt is not None) else 0.0
+                    if db_count == 0 or diff < raw_step_sec * 3:
                         limit_to_fetch = 20
                     else:
                         calc_missed = int((diff // raw_step_sec) + 2)
@@ -1201,21 +1212,22 @@ class DataFetcher:
 
         # Step 3: Read final series in a short-lived DB session
         with SessionLocal() as db:
-            bin_data = crud.get_market_data(
+            bin_data = crud.get_market_data_columns(
                 db,
                 symbol=db_symbol,
                 timeframe=p_lower,
+                columns=("timestamp", "top_ls_position_ratio"),
                 exchange="binance",
                 limit=query_limit,
                 require_column="top_ls_position_ratio",
             )
             raw_records = [
                 {
-                    "time": int((x.timestamp if x.timestamp.tzinfo else x.timestamp.replace(tzinfo=timezone.utc)).timestamp()),
-                    "value": x.top_ls_position_ratio,
+                    "time": self._dt_to_sec(ts),
+                    "value": val,
                 }
-                for x in bin_data
-                if x.top_ls_position_ratio is not None
+                for ts, val in bin_data
+                if val is not None
             ]
 
         if not raw_records:

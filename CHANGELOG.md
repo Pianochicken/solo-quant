@@ -3,6 +3,17 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-01] v0.8.2 - Performance Optimization Layer 2 (DB SQL Aggregation, Column Projection & HTTP GZip)
+- **Lightweight SQL Aggregation & Column-Projected CRUD (`api/db/crud.py`, `api/core/fetcher.py`)**:
+  - Added `get_market_data_stats()` returning `(count, min_ts, max_ts)` over the chronological latest-`limit` subquery (with SQLite/PostgreSQL `_coerce_dt()` compatibility) to replace full 11-column ORM hydration in `DataFetcher` Step 1 cache-gap checks.
+  - Added `get_market_data_columns()` and `get_funding_rate_columns()` projecting only requested columns in chronological / settlement order, eliminating unused ORM column instantiation across `fetch_market_data()`, `fetch_taker_volume()`, `fetch_open_interest()`, `fetch_long_short_ratio()`, and `fetch_top_trader_position_ratio()`.
+- **HTTP Response Compression (`api/main.py`)**:
+  - Enabled FastAPI `GZipMiddleware(minimum_size=1000)` before `CORSMiddleware`, reducing `/market/{symbol}` wire payloads by **81.9%–84.5%** transparently with zero API contract changes.
+- **Verification & Live Benchmark (`api/tests/test_performance_layer2.py`)**:
+  - Added 4 regression/parity tests verifying latest-N window stats, column projections vs full ORM parity, 5-method `DataFetcher` SQLite parity + gap trigger, and `GZipMiddleware` byte reduction & payload identity (`pytest api/tests/ -v`: **`121 passed, 0 failed, 0 skipped`** in `28.89s`).
+  - Live PostgreSQL query timings: `BTC/USDT 1d (limit=1800)` ORM `20.79 ms` -> Stats **`2.83 ms`** / Columns **`4.46 ms`**; `BTC/USDT 1h (limit=1000)` ORM `6.44 ms` -> Stats **`0.81 ms`** / Columns **`1.71 ms`**.
+  - Live HTTP + GZip benchmarks (`solo-quant-api` warm vs Layer 1 warm): `BTC-USDT 4h (1000)` **`317.1 ms`** (`117.0 KB` gzip / `755.1 KB` raw, `-84.5%`), `ETH-USDT 4h (1000)` **`316.5 ms`** (`116.5 KB` / `751.2 KB`, `-84.5%`), `BTC-USDT 1d macro_cycle (1800)` **`448.9 ms`** (`239.9 KB` / `1,351.8 KB`, `-82.3%`), `HYPE-USDT 1d macro_cycle (1800)` **`205.4 ms`** (`100.4 KB` / `553.5 KB`, `-81.9%`).
+
 ## [2026-12-01] v0.8.1 - Performance Optimization Layer 1 (Fetcher Caching, Exhaustion Guards & API Dedup)
 - **Fetcher Tiered Caching, Exhaustion Guards & Concurrency (`api/core/fetcher.py`)**:
   - Added per-key singleflight `threading.Lock` (`_get_sync_lock`), limit-aware `_last_sync` TTLs (`1D` derivatives `300s`, sub-daily derivatives `60s`, minute derivatives `30s`, OHLCV `5s`, funding `300s`), and 6-hour `_history_exhausted` cooldown guards across `fetch_open_interest()`, `fetch_long_short_ratio()`, `fetch_taker_volume()`, and `fetch_top_trader_position_ratio()`.

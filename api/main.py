@@ -9,6 +9,7 @@ from typing import Optional, Dict, Any, List, Tuple
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel as PydanticBaseModel
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -93,6 +94,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SoloQuant API", lifespan=lifespan)
+
+# Compress JSON responses >= 1KB transparently before CORS middleware
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # Enable CORS for Next.js (usually runs on port 3000 locally, can add production URLs below)
 app.add_middleware(
