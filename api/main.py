@@ -5,7 +5,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -110,10 +110,24 @@ app.add_middleware(
 # Global DataFetcher instance to maintain the in-memory cache
 _fetcher_instance = None
 _btc_macro_cache: Dict[str, Dict] = {}
+_btc_history_cache: Dict[Tuple[int, str, int, bool], Dict[str, Any]] = {}
+_btc_history_locks_guard = threading.Lock()
+_btc_history_locks: Dict[Tuple[int, str, int, bool], threading.Lock] = {}
+BTC_HISTORY_CACHE_TTL_SEC = 45.0
 _market_overview_cache: Dict[str, Any] = {
     "timestamp": 0.0,
     "data": []
 }
+
+
+def _get_btc_history_lock(key: Tuple[int, str, int, bool]) -> threading.Lock:
+    with _btc_history_locks_guard:
+        lock = _btc_history_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _btc_history_locks[key] = lock
+        return lock
+
 
 def get_fetcher() -> DataFetcher:
     global _fetcher_instance
@@ -130,9 +144,11 @@ def clear_cache():
     """
     Clears the in-memory cache and re-initializes DataFetcher.
     """
-    global _fetcher_instance, _btc_macro_cache, _market_overview_cache
+    global _fetcher_instance, _btc_macro_cache, _btc_history_cache, _btc_history_locks, _market_overview_cache
     _fetcher_instance = DataFetcher()
     _btc_macro_cache = {}
+    _btc_history_cache = {}
+    _btc_history_locks = {}
     _market_overview_cache = {"timestamp": 0.0, "data": []}
     return {"status": "success", "message": "Fetcher re-initialized and cache cleared successfully"}
 
@@ -211,7 +227,7 @@ def get_market_data(
     btc_macro_regime: Optional[Dict] = None,  # Layer 4: BTC macro regime filter for altcoins
     min_score: float = 0.0,
     signal_types: Optional[str] = "structure,reversion,breakout",
-    include_orderbook: bool = True,
+    include_orderbook: bool = False,
     include_breakdown: bool = True,
     allow_live_btc_cache: bool = True,
     lsur_source: str = "lsur",
@@ -253,7 +269,7 @@ def _get_market_data_impl(
     btc_macro_history: Optional[List[Dict]] = None,
     min_score: float = 0.0,
     signal_types: Optional[str] = "structure,reversion,breakout",
-    include_orderbook: bool = True,
+    include_orderbook: bool = False,
     include_breakdown: bool = True,
     allow_live_btc_cache: bool = True,
     lsur_source: str = "lsur",
@@ -291,21 +307,22 @@ def _get_market_data_impl(
         import concurrent.futures
         fetch_limit = min(limit, 1500) if limit > 1500 else (limit if limit <= 100 else max(limit, 1000))
         daily_limit = min(limit, 1500) if limit > 1500 else (limit if limit <= 100 else max(limit, 1200))
+        same_as_daily = (indicator_period == '1D')
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
             future_data = pool.submit(fetcher.fetch_market_data, formatted_symbol, timeframe, limit)
             future_ob = pool.submit(fetcher.fetch_order_book_depth, formatted_symbol, limit=400) if include_orderbook else None
             
-            future_ls = pool.submit(fetcher.fetch_long_short_ratio, formatted_symbol, period=indicator_period, limit=fetch_limit)
             future_ls_daily = pool.submit(fetcher.fetch_long_short_ratio, formatted_symbol, period='1D', limit=daily_limit)
+            future_ls = None if same_as_daily else pool.submit(fetcher.fetch_long_short_ratio, formatted_symbol, period=indicator_period, limit=fetch_limit)
 
-            future_top_ls = pool.submit(fetcher.fetch_top_trader_position_ratio, formatted_symbol, period=indicator_period, limit=fetch_limit)
             future_top_ls_daily = pool.submit(fetcher.fetch_top_trader_position_ratio, formatted_symbol, period='1D', limit=daily_limit)
+            future_top_ls = None if same_as_daily else pool.submit(fetcher.fetch_top_trader_position_ratio, formatted_symbol, period=indicator_period, limit=fetch_limit)
             
-            future_taker = pool.submit(fetcher.fetch_taker_volume, formatted_symbol, period=indicator_period, limit=fetch_limit)
             future_taker_daily = pool.submit(fetcher.fetch_taker_volume, formatted_symbol, period='1D', limit=daily_limit)
+            future_taker = None if same_as_daily else pool.submit(fetcher.fetch_taker_volume, formatted_symbol, period=indicator_period, limit=fetch_limit)
             
-            future_oi_raw = pool.submit(fetcher.fetch_open_interest, formatted_symbol, timeframe=indicator_period, limit=fetch_limit)
             future_oi_daily = pool.submit(fetcher.fetch_open_interest, formatted_symbol, timeframe='1D', limit=daily_limit)
+            future_oi_raw = None if same_as_daily else pool.submit(fetcher.fetch_open_interest, formatted_symbol, timeframe=indicator_period, limit=fetch_limit)
             future_breakdown = pool.submit(fetcher.get_exchange_breakdown, formatted_symbol) if include_breakdown else None
             
             # Layer 3 MTF: fetch 4h data concurrently only when needed
@@ -319,17 +336,24 @@ def _get_market_data_impl(
             orderbook = future_ob.result() if future_ob else {"bids": [], "asks": [], "timestamp": int(time.time() * 1000)}
             exchange_breakdown = future_breakdown.result() if future_breakdown else {"binance": 50.0, "okx": 50.0}
             
-            ls_ratio_history_raw = future_ls.result()
             ls_ratio_daily = future_ls_daily.result()
+            ls_ratio_history_raw = ls_ratio_daily if same_as_daily else future_ls.result()
 
-            top_ls_raw = future_top_ls.result()
             top_ls_daily = future_top_ls_daily.result()
+            top_ls_raw = top_ls_daily if same_as_daily else future_top_ls.result()
             
-            taker_volume_raw = future_taker.result()
             taker_volume_daily = future_taker_daily.result()
+            taker_volume_raw = taker_volume_daily if same_as_daily else future_taker.result()
             
-            open_interest_raw = future_oi_raw.result()
             daily_oi_for_percentile = future_oi_daily.result()
+            if same_as_daily:
+                open_interest_raw = (
+                    daily_oi_for_percentile[-fetch_limit:]
+                    if (daily_oi_for_percentile and fetch_limit < daily_limit)
+                    else daily_oi_for_percentile
+                )
+            else:
+                open_interest_raw = future_oi_raw.result()
             
             htf_price_data = future_htf_price.result() if future_htf_price else None
             htf_taker_raw = future_htf_taker.result() if future_htf_taker else None
@@ -340,7 +364,7 @@ def _get_market_data_impl(
         # 1. Prepare Price DataFrame
         # --- Extended History Merging ---
         def merge_history(high_res, daily):
-            combined = (high_res or []) + (daily or [])
+            combined = list(daily or []) if high_res is daily else ((high_res or []) + (daily or []))
             if not combined: return []
             df = pd.DataFrame(combined)
             df['time'] = df['time'].astype(int)
@@ -578,30 +602,47 @@ def _get_market_data_impl(
         if strategy_mode != "macro_cycle" and price_data and 'BTC' not in formatted_symbol.upper():
             if effective_btc_history is None and effective_btc_macro is None:
                 try:
-                    btc_res = _get_market_data_impl(
-                        symbol='BTC-USDT',
-                        timeframe=timeframe,
-                        limit=limit,
-                        include_orderbook=False,
-                        include_breakdown=False,
-                        enable_mtf_filter=False,
-                        enable_protection=False,
-                        use_dynamic_profiles=use_dynamic_profiles,
-                        allow_live_btc_cache=False,
-                    )
-                    btc_reg_hist = btc_res.get("indicators", {}).get("market_regime_history", [])
-                    btc_pulse_hist = btc_res.get("indicators", {}).get("composite_score_history", [])
-                    pulse_map = {p['time']: p['value'] for p in btc_pulse_hist}
-                    if btc_reg_hist:
-                        effective_btc_history = [
-                            {
-                                'time': r['time'],
-                                'regime': r.get('regime', 'ranging'),
-                                'direction': r.get('direction', 'neutral'),
-                                'pulse': pulse_map.get(r['time'], 50.0),
-                            }
-                            for r in btc_reg_hist
-                        ]
+                    if allow_live_btc_cache:
+                        btc_hist_key = (id(fetcher), timeframe, limit, bool(use_dynamic_profiles))
+                        cached_entry = _btc_history_cache.get(btc_hist_key)
+                        if cached_entry and (time.time() - cached_entry["ts"]) < BTC_HISTORY_CACHE_TTL_SEC:
+                            effective_btc_history = cached_entry["history"]
+                        else:
+                            with _get_btc_history_lock(btc_hist_key):
+                                cached_entry = _btc_history_cache.get(btc_hist_key)
+                                if cached_entry and (time.time() - cached_entry["ts"]) < BTC_HISTORY_CACHE_TTL_SEC:
+                                    effective_btc_history = cached_entry["history"]
+                                else:
+                                    btc_res = _get_market_data_impl(
+                                        symbol='BTC-USDT',
+                                        timeframe=timeframe,
+                                        limit=limit,
+                                        include_orderbook=False,
+                                        include_breakdown=False,
+                                        enable_mtf_filter=False,
+                                        enable_protection=False,
+                                        use_dynamic_profiles=use_dynamic_profiles,
+                                        allow_live_btc_cache=False,
+                                    )
+                                    effective_btc_history = _extract_btc_macro_history(btc_res)
+                                    if effective_btc_history:
+                                        _btc_history_cache[btc_hist_key] = {
+                                            "ts": time.time(),
+                                            "history": effective_btc_history,
+                                        }
+                    else:
+                        btc_res = _get_market_data_impl(
+                            symbol='BTC-USDT',
+                            timeframe=timeframe,
+                            limit=limit,
+                            include_orderbook=False,
+                            include_breakdown=False,
+                            enable_mtf_filter=False,
+                            enable_protection=False,
+                            use_dynamic_profiles=use_dynamic_profiles,
+                            allow_live_btc_cache=False,
+                        )
+                        effective_btc_history = _extract_btc_macro_history(btc_res)
                 except Exception as btc_err:
                     logger.warning(f"Failed to build causal BTC macro history for {formatted_symbol}: {btc_err}")
                     effective_btc_history = None
@@ -698,6 +739,18 @@ def _get_market_data_impl(
                 'pulse': composite_score,
                 'time': time.time(),
             }
+            if lsur_source == "lsur" and market_regime_history:
+                btc_hist = _extract_btc_macro_history({
+                    "indicators": {
+                        "market_regime_history": market_regime_history,
+                        "composite_score_history": composite_score_history,
+                    }
+                })
+                if btc_hist:
+                    _btc_history_cache[(id(fetcher), timeframe, limit, bool(use_dynamic_profiles))] = {
+                        "ts": time.time(),
+                        "history": btc_hist,
+                    }
         
         return {
             "symbol": formatted_symbol,

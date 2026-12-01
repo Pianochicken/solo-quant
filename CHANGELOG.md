@@ -3,6 +3,18 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-01] v0.8.1 - Performance Optimization Layer 1 (Fetcher Caching, Exhaustion Guards & API Dedup)
+- **Fetcher Tiered Caching, Exhaustion Guards & Concurrency (`api/core/fetcher.py`)**:
+  - Added per-key singleflight `threading.Lock` (`_get_sync_lock`), limit-aware `_last_sync` TTLs (`1D` derivatives `300s`, sub-daily derivatives `60s`, minute derivatives `30s`, OHLCV `5s`, funding `300s`), and 6-hour `_history_exhausted` cooldown guards across `fetch_open_interest()`, `fetch_long_short_ratio()`, `fetch_taker_volume()`, and `fetch_top_trader_position_ratio()`.
+  - Parallelized OHLCV and funding exchange fetches in `fetch_market_data()` (when stale) followed by sequential main-thread DB upserts, and updated `fetch_open_interest()` OKX pagination to request incremental `limit=min(adjusted_limit, per_page)` rather than hardcoded `100`.
+- **API Orchestration Dedup & Causal BTC History Cache (`api/main.py`)**:
+  - Changed `include_orderbook` default from `True` to `False` on `GET /market/{symbol}` and `_get_market_data_impl()` (skipping unused 400-level orderbook fetches while preserving the parameter for backward compatibility).
+  - Eliminated 4 duplicate concurrent `1D` derivative fetches when `indicator_period == '1D'` and short-circuited `merge_history()` when both inputs reference the same list.
+  - Added fetcher-scoped 45s `_btc_history_cache` with singleflight locks for live altcoin requests (`allow_live_btc_cache=True`, also populated by live BTC `legacy_v8` requests and cleared via `/clear-cache`), while keeping `allow_live_btc_cache=False` strictly uncached for backtests and scanners.
+- **Verification & Live Latency Benchmark**:
+  - Added `api/tests/test_performance_layer1.py` (4 regression tests); full `pytest api/tests/ -v` inside `solo-quant-api`: **`117 passed, 0 failed, 0 skipped`** (`35.99s`).
+  - Live HTTP latency comparison against pre-Layer-1 baseline (Baseline -> Cold / Warm): `BTC-USDT 4h (1000)` `13,311 ms -> 2,492.2 ms / 456.3 ms`, `ETH-USDT 4h (1000)` `5,537 ms -> 888.6 ms / 596.0 ms`, `BTC-USDT 1d macro_cycle (1800)` `1,157 ms -> 950.4 ms / 704.7 ms`, `HYPE-USDT 1d macro_cycle (1800)` `2,207 ms -> 1,849.2 ms / 254.3 ms`.
+
 ## [2026-11-26] v0.8.0 - Dual-Mode Macro Cycle v1.6 Engine (1D Hold-to-Top), Daily Telegram Cycle Alerts & Full-Cycle UI/Backtester
 - **Empirical Macro Cycle Research & Falsification (`scripts/run_macro_inflection_experiments.py`, `scripts/run_macro_cycle_experiments.py`, `scripts/run_macro_cycle_v16_experiments.py`)**:
   - **Phase 1 & 1.5 Honest Falsification**: Rejected `1d+4h` macro inflection prototype (`0/6`) and initial `1d` full-cycle prototype (`0/5`) after discovering 2025–2026 bear dead-cat-bounce traps (`Path A` missing `EMA50`/`EMA200` reclaim) and premature low-ATR `EUPHORIA_TOP` exits.
