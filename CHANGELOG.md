@@ -3,6 +3,20 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-03] v0.8.3 - Performance Optimization Layer 3 (Python/Pandas Vectorization, Zero `iterrows`/`inplace=True` & Regime Dedup)
+- **Complete Removal of `.iterrows()` & `inplace=True` Across Production `api/` Modules (`api/core/fetcher.py`, `api/core/indicators.py`, `api/core/macro_cycle.py`, `api/quant/macro_cycle_backtester.py`, `api/core/utils/chart.py`, `api/main.py`)**:
+  - Vectorized `DataFetcher` causal OI & LSUR overlap scaling (`np.where` over NumPy arrays replacing row-by-row `.iterrows()` + `.loc[idx]`), funding alignment output, and Pandas CoW-safe reassignments across all sorting/dedup calls.
+  - Replaced `.iterrows()` and `.iloc` inner lookups across `IndicatorEngine` (`calculate_lsur_z_score_history`, `calculate_ema_trend`, `calculate_rsi`, `calculate_bollinger_bands`, `calculate_donchian_channel`, `calculate_macd`) with NumPy `.to_numpy()` + `zip(...)` extraction.
+  - Vectorized `calculate_market_regime_history()` True Range (`tr`), Directional Movement (`plus_dm` / `minus_dm`), O(N) prefix-sum CVD consistency windows (`np.diff` + `np.cumsum`), EMA trend structure masks, and `bb_width_ratio` precomputation.
+  - Added vectorized `_build_macro_cycle_zones()` in `api/core/macro_cycle.py` (used by `analyze_macro_cycle()` and `run_macro_cycle_backtest()`) and vectorized candlestick rendering in `api/core/utils/chart.py`.
+- **Duplicate Regime Calculation Elimination (`api/core/indicators.py`, `api/main.py`)**:
+  - Added backward-compatible `precomputed_regime_history: Optional[List[Dict]] = None` to `IndicatorEngine.calculate_confluence_signals()` and wired `market_regime_history` from `_get_market_data_impl()` to avoid recomputing regime history twice per `legacy_v8` request.
+- **Verification & Live Benchmark (`api/tests/test_performance_layer3.py`)**:
+  - Added 5 regression/parity/AST-guard tests verifying zero `.iterrows()` / `inplace=True` in production `api/`, bit-for-bit scalar reference parity on `calculate_market_regime_history()`, `precomputed_regime_history` dedup + exact parity, `_build_macro_cycle_zones()` equivalence, and zero-`Pandas4Warning` OI/LSUR causal scaling.
+  - Full `pytest api/tests/ -v` (`solo-quant-api`): **`126 passed, 0 failed, 0 skipped`**, warnings reduced from `764` to **`1`** (`24.91s`; zero warnings inside `api/`).
+  - Direct compute timings: `Regime(1000)` **`7.17 ms`**, full 5-indicator bundle (`1000` bars) **`7.19 ms`**, `analyze_macro_cycle(1800)` **`15.83 ms`**.
+  - Live HTTP + GZip warm latency (`solo-quant-api` vs Layer 2 warm): `BTC-USDT 4h (1000)` **`179.4 ms`** (`-43.4%`), `ETH-USDT 4h (1000)` **`176.2 ms`** (`-44.3%`), `BTC-USDT 1d macro_cycle (1800)` **`224.1 ms`** (`-50.1%`), `HYPE-USDT 1d macro_cycle (1800)` **`125.0 ms`** (`-39.1%`).
+
 ## [2026-12-01] v0.8.2 - Performance Optimization Layer 2 (DB SQL Aggregation, Column Projection & HTTP GZip)
 - **Lightweight SQL Aggregation & Column-Projected CRUD (`api/db/crud.py`, `api/core/fetcher.py`)**:
   - Added `get_market_data_stats()` returning `(count, min_ts, max_ts)` over the chronological latest-`limit` subquery (with SQLite/PostgreSQL `_coerce_dt()` compatibility) to replace full 11-column ORM hydration in `DataFetcher` Step 1 cache-gap checks.

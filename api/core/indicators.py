@@ -81,29 +81,28 @@ class IndicatorEngine:
         
         rolling_mean = series.rolling(window=window, min_periods=min_periods).mean()
         rolling_std = series.rolling(window=window, min_periods=min_periods).std()
-        
+        means = rolling_mean.to_numpy(dtype=float)
+        stds = rolling_std.to_numpy(dtype=float)
+
         results = []
-        for i in range(len(values)):
-            mean_val = rolling_mean.iloc[i]
-            std_val = rolling_std.iloc[i]
-            
-            if pd.isna(mean_val) or pd.isna(std_val) or std_val == 0:
+        for t, val, mean_val, std_val in zip(times, values, means, stds):
+            if math.isnan(mean_val) or math.isnan(std_val) or std_val == 0:
                 continue
-            
-            z = (values[i] - mean_val) / std_val
-            
+
+            z = (val - mean_val) / std_val
+
             signal = None
             if z >= 2.0:
                 signal = 'bearish'   # Too many longs → potential drop
             elif z <= -2.0:
                 signal = 'bullish'   # Too many shorts → potential squeeze up
-            
+
             results.append({
-                "time": times[i],
+                "time": t,
                 "value": round(float(z), 2),
                 "signal": signal
             })
-        
+
         return results
 
     @staticmethod
@@ -217,7 +216,7 @@ class IndicatorEngine:
         
         df = pd.DataFrame(price_data)
         df['time'] = df['time'].astype(int)
-        df.sort_values('time', inplace=True)
+        df = df.sort_values('time')
         
         # Calculate EMAs using pandas ewm
         df['ema_fast'] = df['close'].ewm(span=fast_period, adjust=False).mean()
@@ -241,8 +240,11 @@ class IndicatorEngine:
         # keep enough decimal detail for smooth EMA calculation/display.
         precision = IndicatorEngine._get_price_precision(price_now, symbol)
         valid_df = df.iloc[slow_period - 1:]
-        ema_fast_series = [{'time': int(r['time']), 'value': round(r['ema_fast'], precision)} for _, r in valid_df.iterrows()]
-        ema_slow_series = [{'time': int(r['time']), 'value': round(r['ema_slow'], precision)} for _, r in valid_df.iterrows()]
+        v_times = valid_df['time'].to_numpy()
+        v_fast = valid_df['ema_fast'].to_numpy(dtype=float)
+        v_slow = valid_df['ema_slow'].to_numpy(dtype=float)
+        ema_fast_series = [{'time': int(t), 'value': round(float(v), precision)} for t, v in zip(v_times, v_fast)]
+        ema_slow_series = [{'time': int(t), 'value': round(float(v), precision)} for t, v in zip(v_times, v_slow)]
         
         return {
             'trend_state': trend_state,
@@ -265,7 +267,7 @@ class IndicatorEngine:
         
         df = pd.DataFrame(price_data)
         df['time'] = df['time'].astype(int)
-        df.sort_values('time', inplace=True)
+        df = df.sort_values('time')
         
         # Calculate price changes
         delta = df['close'].diff()
@@ -283,11 +285,9 @@ class IndicatorEngine:
         rsi = 100 - (100 / (1 + rs))
         rsi = rsi.fillna(50)  # Default to neutral if undefined
         
-        df['rsi'] = rsi
-        
         # Return RSI for ALL timestamps (fillna(50) handles warmup period).
         # This keeps the array length matching price data for chart alignment.
-        return [{'time': int(r['time']), 'value': round(r['rsi'], 1)} for _, r in df.iterrows()]
+        return [{'time': int(t), 'value': round(float(r), 1)} for t, r in zip(df['time'].to_numpy(), rsi.to_numpy(dtype=float))]
 
     @staticmethod
     def calculate_bollinger_bands(price_data: List[Dict], period: int = 20, std_multiplier: float = 2.0) -> Dict:
@@ -303,7 +303,7 @@ class IndicatorEngine:
         
         df = pd.DataFrame(price_data)
         df['time'] = df['time'].astype(int)
-        df.sort_values('time', inplace=True)
+        df = df.sort_values('time')
         
         df['sma'] = df['close'].rolling(window=period).mean()
         df['std'] = df['close'].rolling(window=period).std()
@@ -317,7 +317,7 @@ class IndicatorEngine:
         
         valid = df.iloc[period - 1:]
         return {
-            'bb_pctb': [{'time': int(r['time']), 'value': round(r['pctb'], 3)} for _, r in valid.iterrows()]
+            'bb_pctb': [{'time': int(t), 'value': round(float(v), 3)} for t, v in zip(valid['time'].to_numpy(), valid['pctb'].to_numpy(dtype=float))]
         }
 
     @staticmethod
@@ -331,7 +331,7 @@ class IndicatorEngine:
         
         df = pd.DataFrame(price_data)
         df['time'] = df['time'].astype(int)
-        df.sort_values('time', inplace=True)
+        df = df.sort_values('time')
         
         # rolling().max() over `period`, shifted by 1 to prevent look-ahead bias
         # (the band for the current bar is based on the max/min of the previous `period` bars)
@@ -347,7 +347,15 @@ class IndicatorEngine:
         df['lower'] = roll_lower.combine_first(exp_lower).fillna(df['low'])
         df['middle'] = (df['upper'] + df['lower']) / 2.0
         
-        return [{'time': int(r['time']), 'upper': float(r['upper']), 'lower': float(r['lower']), 'middle': float(r['middle'])} for _, r in df.iterrows()]
+        return [
+            {'time': int(t), 'upper': float(u), 'lower': float(l), 'middle': float(m)}
+            for t, u, l, m in zip(
+                df['time'].to_numpy(),
+                df['upper'].to_numpy(dtype=float),
+                df['lower'].to_numpy(dtype=float),
+                df['middle'].to_numpy(dtype=float),
+            )
+        ]
 
     @staticmethod
     def calculate_macd(price_data: List[Dict], fast: int = 12, slow: int = 26, signal: int = 9) -> List[Dict]:
@@ -360,7 +368,7 @@ class IndicatorEngine:
         
         df = pd.DataFrame(price_data)
         df['time'] = df['time'].astype(int)
-        df.sort_values('time', inplace=True)
+        df = df.sort_values('time')
         
         df['ema_fast'] = df['close'].ewm(span=fast, adjust=False).mean()
         df['ema_slow'] = df['close'].ewm(span=slow, adjust=False).mean()
@@ -368,7 +376,15 @@ class IndicatorEngine:
         df['signal'] = df['macd'].ewm(span=signal, adjust=False).mean()
         df['hist'] = df['macd'] - df['signal']
         
-        return [{'time': int(r['time']), 'macd': float(r['macd']), 'signal': float(r['signal']), 'hist': float(r['hist'])} for _, r in df.iterrows()]
+        return [
+            {'time': int(t), 'macd': float(m), 'signal': float(s), 'hist': float(h)}
+            for t, m, s, h in zip(
+                df['time'].to_numpy(),
+                df['macd'].to_numpy(dtype=float),
+                df['signal'].to_numpy(dtype=float),
+                df['hist'].to_numpy(dtype=float),
+            )
+        ]
 
     @staticmethod
     def calculate_oi_percentile_series(oi_aligned: List[Dict], window: int = 90) -> List[Dict]:
@@ -381,7 +397,7 @@ class IndicatorEngine:
         
         df = pd.DataFrame(oi_aligned)
         df['time'] = df['time'].astype(int)
-        df.sort_values('time', inplace=True)
+        df = df.sort_values('time')
         
         # Rolling percentile: for each bar, what % of the last `window` bars have OI <= current
         results = []
@@ -600,22 +616,27 @@ class IndicatorEngine:
         df = df.sort_values('time').reset_index(drop=True)
         
         # === 1. ADX Calculation (Vectorized / Rolling) ===
-        high = df['high'].values
-        low = df['low'].values
-        close = df['close'].values
-        
-        tr = np.zeros(len(close))
+        high = df['high'].to_numpy(dtype=float)
+        low = df['low'].to_numpy(dtype=float)
+        close = df['close'].to_numpy(dtype=float)
+        n_bars = len(close)
+
+        tr = np.zeros(n_bars, dtype=float)
         tr[0] = high[0] - low[0]
-        for j in range(1, len(close)):
-            tr[j] = max(high[j] - low[j], abs(high[j] - close[j-1]), abs(low[j] - close[j-1]))
-            
-        plus_dm = np.zeros(len(close))
-        minus_dm = np.zeros(len(close))
-        for j in range(1, len(close)):
-            up_move = high[j] - high[j-1]
-            down_move = low[j-1] - low[j]
-            plus_dm[j] = up_move if (up_move > down_move and up_move > 0) else 0
-            minus_dm[j] = down_move if (down_move > up_move and down_move > 0) else 0
+        if n_bars > 1:
+            tr[1:] = np.maximum.reduce([
+                high[1:] - low[1:],
+                np.abs(high[1:] - close[:-1]),
+                np.abs(low[1:] - close[:-1]),
+            ])
+
+        plus_dm = np.zeros(n_bars, dtype=float)
+        minus_dm = np.zeros(n_bars, dtype=float)
+        if n_bars > 1:
+            up_move = high[1:] - high[:-1]
+            down_move = low[:-1] - low[1:]
+            plus_dm[1:] = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+            minus_dm[1:] = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
             
         def wilder_sum(data, period):
             out = np.zeros(len(data))
@@ -656,14 +677,14 @@ class IndicatorEngine:
         avg_width = bb_width.rolling(window=20, min_periods=1).mean()
         # Shift avg_width by 1 so we compare current against PREVIOUS 20 average
         avg_width_shifted = avg_width.shift(1).fillna(0)
-        bb_trending = (bb_width > avg_width_shifted * 1.5).values
+        bb_trending = (bb_width > avg_width_shifted * 1.5).to_numpy(dtype=bool)
         
         # === 3. CVD Slope (Rolling) ===
-        cvd_trending = np.zeros(len(close), dtype=bool)
-        cvd_slopes = np.zeros(len(close), dtype=float)
-        cvd_consistencies = np.zeros(len(close), dtype=float)
+        cvd_trending = np.zeros(n_bars, dtype=bool)
+        cvd_slopes = np.zeros(n_bars, dtype=float)
+        cvd_consistencies = np.zeros(n_bars, dtype=float)
 
-        cvd_direction = np.full(len(close), 'neutral', dtype=object)
+        cvd_direction = np.full(n_bars, 'neutral', dtype=object)
         
         if cvd_aligned and len(cvd_aligned) > 0:
             cvd_df = pd.DataFrame(cvd_aligned)
@@ -676,42 +697,40 @@ class IndicatorEngine:
                 right_on='timestamp', 
                 direction='backward'
             )
-            cvd_vals = merged_cvd['value'].fillna(0).values
-            
-            for i in range(cvd_lookback + 1, len(cvd_vals)):
-                window_cvd = cvd_vals[i-cvd_lookback:i+1]
-                slope = window_cvd[-1] - window_cvd[0]
-                
-                positive_moves = sum(1 for k in range(1, len(window_cvd)) if window_cvd[k] > window_cvd[k-1])
-                negative_moves = len(window_cvd) - 1 - positive_moves
-                consistency = max(positive_moves, negative_moves) / (len(window_cvd) - 1)
-                cvd_slopes[i] = slope
-                cvd_consistencies[i] = consistency
-                
-                if consistency >= 0.7:
-                    cvd_trending[i] = True
-                    cvd_direction[i] = 'up' if slope > 0 else 'down'
+            cvd_vals = merged_cvd['value'].fillna(0).to_numpy(dtype=float)
+
+            if len(cvd_vals) > cvd_lookback + 1:
+                pos_step = (np.diff(cvd_vals) > 0).astype(np.int32)
+                cs = np.concatenate(([0], np.cumsum(pos_step)))
+                slopes = cvd_vals[cvd_lookback + 1:] - cvd_vals[1:len(cvd_vals) - cvd_lookback]
+                pos_cnt = cs[cvd_lookback + 1:] - cs[1:len(cvd_vals) - cvd_lookback]
+                neg_cnt = cvd_lookback - pos_cnt
+                cons = np.maximum(pos_cnt, neg_cnt) / float(cvd_lookback)
+                cvd_slopes[cvd_lookback + 1:] = slopes
+                cvd_consistencies[cvd_lookback + 1:] = cons
+                is_tr = cons >= 0.7
+                cvd_trending[cvd_lookback + 1:] = is_tr
+                cvd_direction[cvd_lookback + 1:] = np.where(is_tr, np.where(slopes > 0, 'up', 'down'), 'neutral')
                     
         # === 4. EMA Structure (Vectorized) ===
-        ema50 = df['close'].ewm(span=50, adjust=False).mean().values
-        ema200 = df['close'].ewm(span=200, adjust=False).mean().values
-        
-        ema_trending = np.zeros(len(close), dtype=bool)
-        ema_direction = np.full(len(close), 'neutral', dtype=object)
-        
-        for j in range(len(close)):
-            if ema200[j] > 0:
-                if close[j] > ema50[j] > ema200[j] and (ema50[j] - ema200[j]) / ema200[j] > 0.01:
-                    ema_trending[j] = True
-                    ema_direction[j] = 'up'
-                elif close[j] < ema50[j] < ema200[j] and (ema200[j] - ema50[j]) / ema200[j] > 0.01:
-                    ema_trending[j] = True
-                    ema_direction[j] = 'down'
+        ema50 = df['close'].ewm(span=50, adjust=False).mean().to_numpy(dtype=float)
+        ema200 = df['close'].ewm(span=200, adjust=False).mean().to_numpy(dtype=float)
+
+        safe_ema200 = np.where(ema200 > 0, ema200, 1.0)
+        ema_up = (ema200 > 0) & (close > ema50) & (ema50 > ema200) & (((ema50 - ema200) / safe_ema200) > 0.01)
+        ema_dn = (ema200 > 0) & (close < ema50) & (ema50 < ema200) & (((ema200 - ema50) / safe_ema200) > 0.01)
+        ema_trending = ema_up | ema_dn
+        ema_direction = np.where(ema_up, 'up', np.where(ema_dn, 'down', 'neutral'))
 
         # === Aggregate History ===
+        times = df['time'].to_numpy()
+        bb_w_arr = bb_width.to_numpy(dtype=float)
+        avg_ws_arr = avg_width_shifted.to_numpy(dtype=float)
+        bb_ratios = np.where(avg_ws_arr > 0, bb_w_arr / np.where(avg_ws_arr > 0, avg_ws_arr, 1.0), 0.0)
+
         history = []
-        for i in range(len(close)):
-            votes = sum([adx_trending[i], bb_trending[i], cvd_trending[i], ema_trending[i]])
+        for i in range(n_bars):
+            votes = int(adx_trending[i]) + int(bb_trending[i]) + int(cvd_trending[i]) + int(ema_trending[i])
             
             regime = 'ranging'
             direction = 'neutral'
@@ -720,15 +739,23 @@ class IndicatorEngine:
             
             if votes >= 2:
                 regime = 'trending'
-                dir_votes = [d for d, t in [(adx_direction[i], adx_trending[i]), (cvd_direction[i], cvd_trending[i]), (ema_direction[i], ema_trending[i])] if t and d in ('up', 'down')]
-                up_count = dir_votes.count('up')
-                down_count = dir_votes.count('down')
+                up_count = 0
+                down_count = 0
+                if adx_trending[i]:
+                    if adx_direction[i] == 'up': up_count += 1
+                    elif adx_direction[i] == 'down': down_count += 1
+                if cvd_trending[i]:
+                    if cvd_direction[i] == 'up': up_count += 1
+                    elif cvd_direction[i] == 'down': down_count += 1
+                if ema_trending[i]:
+                    if ema_direction[i] == 'up': up_count += 1
+                    elif ema_direction[i] == 'down': down_count += 1
                 if up_count > down_count:
                     direction = 'up'
                 elif down_count > up_count:
                     direction = 'down'
                 else:
-                    direction = ema_direction[i] if ema_trending[i] else adx_direction[i]
+                    direction = str(ema_direction[i]) if ema_trending[i] else str(adx_direction[i])
                 
                 if direction == 'up':
                     no_short = True
@@ -742,13 +769,13 @@ class IndicatorEngine:
                 no_long = True
                     
             history.append({
-                "time": int(df['time'].iloc[i]),
+                "time": int(times[i]),
                 "regime": regime,
                 "direction": direction,
                 "adx": round(float(adx[i]), 1),
-                "bb_width_ratio": round(float(bb_width.iloc[i] / avg_width_shifted.iloc[i]) if avg_width_shifted.iloc[i] > 0 else 0, 2),
-                "cvd_slope": round(float(cvd_slopes[i]), 2) if 'cvd_slopes' in locals() else 0.0,
-                "cvd_consistency": round(float(cvd_consistencies[i]), 2) if 'cvd_consistencies' in locals() else 0.0,
+                "bb_width_ratio": round(float(bb_ratios[i]), 2),
+                "cvd_slope": round(float(cvd_slopes[i]), 2),
+                "cvd_consistency": round(float(cvd_consistencies[i]), 2),
                 "no_short": no_short,
                 "no_long": no_long
             })
@@ -787,6 +814,7 @@ class IndicatorEngine:
         price_group_cap: Optional[float] = None,
         single_trend_guard: bool = False,
         price_only_mode: bool = False,
+        precomputed_regime_history: Optional[List[Dict]] = None,
     ) -> tuple:
         """
         Multi-Indicator Confluence Signal System v8: Macro & Inflection Precision Upgrade.
@@ -931,9 +959,13 @@ class IndicatorEngine:
         
         # === Signal Threshold ===
         # Adjust threshold based on market regime and provided configs
-        regime_history = IndicatorEngine.calculate_market_regime_history(
-            price_data=price_data,
-            cvd_aligned=cvd_aligned,
+        regime_history = (
+            precomputed_regime_history
+            if precomputed_regime_history is not None
+            else IndicatorEngine.calculate_market_regime_history(
+                price_data=price_data,
+                cvd_aligned=cvd_aligned,
+            )
         )
         regime_by_time = {r['time']: r for r in regime_history}
         

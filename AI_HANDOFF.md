@@ -134,8 +134,8 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 ## 4. Current Development Focus (The "Next")
 ### Goal: Incremental 4-Layer Performance Optimization (Zero-Behavior-Change) & Dual-Mode Monitoring
 
-**Context**: Solo-Quant is at **v0.8.2** (**Dual-Mode Terminal + Performance Layers 1–2**):
-- Data ingestion, cross-exchange aggregation, Layer 1 caching/dedup, and Layer 2 lightweight SQL (`get_market_data_stats`, `get_market_data_columns`, `get_funding_rate_columns`) + `GZipMiddleware` live. Warm HTTP latency dropped to **`205–449 ms`** with **81.9%–84.5%** wire size reduction (`121 passed` tests).
+**Context**: Solo-Quant is at **v0.8.3** (**Dual-Mode Terminal + Performance Layers 1–3**):
+- Data ingestion, cross-exchange aggregation, Layer 1 caching/dedup, Layer 2 lightweight SQL (`get_market_data_stats`, `get_market_data_columns`, `get_funding_rate_columns`) + `GZipMiddleware`, and Layer 3 Python/Pandas vectorization (`0` `.iterrows()`, `0` `inplace=True` in `api/`, `precomputed_regime_history` dedup) are live. Warm HTTP latency dropped to **`125–224 ms`** (`126 passed`, `0` warnings inside `api/`).
 - Backtest engine look-ahead bias eliminated; MFE/MAE, slippage, and `FundingRate` PnL integrated across both v8 and Macro Cycle modes.
 - IndicatorEngine v8 pruned via Walk-Forward OOS (`is_hype` hacks deleted, `lsur` retained) alongside self-contained pure-price `Cycle_P_v16_1d` (`4/5 PASS` / `VALIDATED_PRICE_CYCLE`).
 - Dual Telegram scanners active (15-min `1h/4h` v8 + daily `00:05 UTC` `1d` Macro Cycle, both strictly closed-candle confirmed).
@@ -150,11 +150,11 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 - Phase F: Macro Cycle Research (`Phase 1 -> 1.5 -> 1.6 Cycle_P_v16_1d`) & Dual-Mode Production Integration (`v0.8.0`)
 - Phase G (Layer 1/4): Fetcher Tiered Caching, Exhaustion Guards & API Orchestration Dedup (`v0.8.1`)
 - Phase G (Layer 2/4): DB SQL Aggregation, Column Projections & HTTP GZip Compression (`v0.8.2`)
+- Phase G (Layer 3/4): Python/Pandas Vectorization, Zero `iterrows`/`inplace=True` & Regime Dedup (`v0.8.3`)
 
-### 4.2 Next Goals (Performance Layers 3–4 & Phase 6+)
-1. **Performance Release 3/4 (Layer 3)**: Python/Pandas hot-path vectorization (`iterrows()` / `inplace=True` removal in `fetcher.py`, `indicators.py`, `macro_cycle.py`, `macro_cycle_backtester.py`) and precomputed regime history reuse.
-2. **Performance Release 4/4 (Layer 4)**: Frontend `document.visibilityState` polling throttling (`web/app/page.tsx`), targeted `shiftTimes` (`web/lib/api.ts`), and `AdvancedChart.tsx` redundant redraw prevention (`docker compose up -d --build nextjs`).
-3. **Monitor Daily `00:05 UTC` Macro Cycle Alerts & Portfolio Sizing**: Track live closed 1D signals across BTC/ETH/SOL/HYPE/CC and optionally evaluate cross-asset volatility-targeted sizing.
+### 4.2 Next Goals (Performance Layer 4 & Phase 6+)
+1. **Performance Release 4/4 (Layer 4)**: Frontend `document.visibilityState` polling throttling (`web/app/page.tsx`), targeted `shiftTimes` (`web/lib/api.ts`), and `AdvancedChart.tsx` redundant redraw prevention (`docker compose up -d --build nextjs`).
+2. **Monitor Daily `00:05 UTC` Macro Cycle Alerts & Portfolio Sizing**: Track live closed 1D signals across BTC/ETH/SOL/HYPE/CC and optionally evaluate cross-asset volatility-targeted sizing.
 
 ---
 
@@ -163,10 +163,10 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 
 「請扮演一位資深的全端工程師及加密貨幣分析師。請先閱讀 `SKILL.md` 與 `AI_HANDOFF.md` 以了解專案架構、核心理念與避坑規則。
 
-目前系統位於 **Solo-Quant v0.8.2**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6，以及效能優化 **Layer 1/4 + Layer 2/4**；`121 passed`）。
+目前系統位於 **Solo-Quant v0.8.3**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6，以及效能優化 **Layer 1–3/4**；`126 passed`）。
 
-**任務：依序推進零功能改動效能優化 Layer 3 -> 4，並持續追蹤雙模式品質**
-1. 若使用者要求繼續效能優化，依序執行 **Layer 3**（Pandas 向量化 + regime 重複計算移除）、**Layer 4**（前端頁面不可見節流 + `shiftTimes`／重繪優化），每層獨立測試與推版。
+**任務：完成最後一塊效能優化 Layer 4，並持續追蹤雙模式品質**
+1. 若使用者要求進行最終優化，執行 **Layer 4**（前端 `document.visibilityState` 背景輪詢暫停 + `shiftTimes` 精準化 + `AdvancedChart.tsx` 重複重繪／監聽優化），並重建 `nextjs` 容器驗證後推版。
 2. 遵循開發鐵則：零數值／訊號差異、零未來函數、嚴守 `strategy_mode="legacy_v8"`、`lsur_source="lsur"` 與 `allow_live_btc_cache=False` 隔離，修改 `web/` 後務必重建 `nextjs` 容器。」
 
 

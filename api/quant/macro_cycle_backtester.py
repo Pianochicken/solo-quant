@@ -15,6 +15,7 @@ from api.core.macro_cycle import (
     LONG_NOTIONAL_PCT,
     MacroCyclePosition,
     _apply_slippage,
+    _build_macro_cycle_zones,
     _classify_zone,
     _clean_float,
     _prep_funding_events,
@@ -177,16 +178,24 @@ def run_macro_cycle_backtest(
         force_close_end=True,
     )
 
+    sub_eval = df_feat.iloc[start_idx:]
     eval_price = [
         {
-            "time": int(row["time"]),
-            "open": float(row["open"]),
-            "high": float(row["high"]),
-            "low": float(row["low"]),
-            "close": float(row["close"]),
-            "volume": float(row["volume"]),
+            "time": int(t),
+            "open": float(o),
+            "high": float(h),
+            "low": float(l),
+            "close": float(c),
+            "volume": float(v),
         }
-        for _, row in df_feat.iloc[start_idx:].iterrows()
+        for t, o, h, l, c, v in zip(
+            sub_eval["time"].to_numpy(),
+            sub_eval["open"].to_numpy(dtype=float),
+            sub_eval["high"].to_numpy(dtype=float),
+            sub_eval["low"].to_numpy(dtype=float),
+            sub_eval["close"].to_numpy(dtype=float),
+            sub_eval["volume"].to_numpy(dtype=float),
+        )
     ]
 
     bh = _simulate_buy_and_hold_benchmark(
@@ -203,16 +212,7 @@ def run_macro_cycle_backtest(
     metrics["buy_and_hold_return_pct"] = bh["total_return_pct"]
     metrics["buy_and_hold_max_dd_pct"] = bh["max_drawdown_pct"]
 
-    zones = [
-        {
-            "time": int(row["time"]),
-            "zone": _classify_zone(row),
-            "mayer": _clean_float(row.get("mayer"), 3),
-            "dd_180_pct": _clean_float(row.get("dd_180_pct"), 4),
-            "dd_90_pct": _clean_float(row.get("dd_90_pct"), 4),
-        }
-        for _, row in df_feat.iloc[start_idx:].iterrows()
-    ]
+    zones = _build_macro_cycle_zones(df_feat, start_idx=start_idx, warmup_bars=0)
 
     markers = [m for m in sim_res["markers"] if m["time"] >= eval_start_sec]
 

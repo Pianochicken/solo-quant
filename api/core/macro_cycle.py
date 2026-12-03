@@ -1162,6 +1162,65 @@ def _classify_zone(row: pd.Series) -> str:
     return "neutral"
 
 
+def _build_macro_cycle_zones(
+    df_feat: pd.DataFrame,
+    *,
+    start_idx: int = 0,
+    warmup_bars: int = 0,
+) -> List[Dict[str, Any]]:
+    sub = df_feat.iloc[start_idx:]
+    n_sub = len(sub)
+    if n_sub == 0:
+        return []
+
+    def _bool_col(col: str) -> np.ndarray:
+        if col not in sub.columns:
+            return np.zeros(n_sub, dtype=bool)
+        arr = sub[col].to_numpy()
+        if arr.dtype == bool:
+            return arr
+        return np.array([bool(v) if (v is not None and not (isinstance(v, float) and math.isnan(v))) else False for v in arr], dtype=bool)
+
+    def _float_col(col: str) -> np.ndarray:
+        if col not in sub.columns:
+            return np.full(n_sub, np.nan, dtype=float)
+        return pd.to_numeric(sub[col], errors="coerce").to_numpy(dtype=float)
+
+    times = sub["time"].to_numpy()
+    euph = _bool_col("euphoria_price_30d_v16")
+    bear_l = _bool_col("bear_left_active_v16")
+    reg_l = _bool_col("reg_left_active_v16") & _bool_col("reg_context_ok_v16")
+    bear_r = _bool_col("regime_bear_exit_v16")
+    mayers = _float_col("mayer")
+    dd180s = _float_col("dd_180_pct")
+    dd90s = _float_col("dd_90_pct")
+
+    zones: List[Dict[str, Any]] = []
+    for offset, (t, e_f, bl_f, rl_f, br_f, mv, d180, d90) in enumerate(
+        zip(times, euph, bear_l, reg_l, bear_r, mayers, dd180s, dd90s)
+    ):
+        if (start_idx + offset) < warmup_bars:
+            zone = "neutral"
+        elif e_f:
+            zone = "euphoria_top"
+        elif bl_f:
+            zone = "bear_value"
+        elif rl_f:
+            zone = "regional_value"
+        elif br_f:
+            zone = "bear_regime"
+        else:
+            zone = "neutral"
+        zones.append({
+            "time": int(t),
+            "zone": zone,
+            "mayer": _clean_float(mv, 3),
+            "dd_180_pct": _clean_float(d180, 4),
+            "dd_90_pct": _clean_float(d90, 4),
+        })
+    return zones
+
+
 def _resolve_macro_stage(row: pd.Series, open_pos: Optional[MacroCyclePosition]) -> Tuple[str, str, str]:
     close = float(row["close"])
     ema20 = _clean_float(row.get("ema20"))
@@ -1253,23 +1312,14 @@ def analyze_macro_cycle(
     )
 
     ema_20 = [
-        {"time": int(row["time"]), "value": float(row["ema20"])}
-        for _, row in df_feat.iterrows()
-        if _is_finite(row.get("ema20"))
+        {"time": int(t), "value": float(v)}
+        for t, v in zip(df_feat["time"].to_numpy(), df_feat["ema20"].to_numpy(dtype=float))
+        if math.isfinite(v)
     ]
 
     if len(df_feat) < 60:
         last_row = df_feat.iloc[-1]
-        zones = [
-            {
-                "time": int(row["time"]),
-                "zone": "neutral",
-                "mayer": _clean_float(row.get("mayer"), 3),
-                "dd_180_pct": _clean_float(row.get("dd_180_pct"), 4),
-                "dd_90_pct": _clean_float(row.get("dd_90_pct"), 4),
-            }
-            for _, row in df_feat.iterrows()
-        ]
+        zones = _build_macro_cycle_zones(df_feat, start_idx=0, warmup_bars=len(df_feat))
         state = {
             "mode": "macro_cycle",
             "version": "v1.6",
@@ -1323,16 +1373,7 @@ def analyze_macro_cycle(
     markers = sim_res["markers"]
     open_pos: Optional[MacroCyclePosition] = sim_res["open_position"]
 
-    zones = [
-        {
-            "time": int(row["time"]),
-            "zone": _classify_zone(row) if idx >= warmup_bars else "neutral",
-            "mayer": _clean_float(row.get("mayer"), 3),
-            "dd_180_pct": _clean_float(row.get("dd_180_pct"), 4),
-            "dd_90_pct": _clean_float(row.get("dd_90_pct"), 4),
-        }
-        for idx, (_, row) in enumerate(df_feat.iterrows())
-    ]
+    zones = _build_macro_cycle_zones(df_feat, start_idx=0, warmup_bars=warmup_bars)
 
     last_idx = len(df_feat) - 1
     last_row = df_feat.iloc[last_idx]

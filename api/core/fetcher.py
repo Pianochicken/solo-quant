@@ -1,5 +1,6 @@
 import ccxt
 import logging
+import math
 import pandas as pd
 import numpy as np
 import threading
@@ -347,10 +348,8 @@ class DataFetcher:
             ]
 
         if price_data and latest_funding_records:
-            df_price_times = pd.DataFrame([x['time'] * 1000 for x in price_data], columns=['timestamp'])
-            df_price_times.sort_values('timestamp', inplace=True)
-            df_funding = pd.DataFrame(latest_funding_records)
-            df_funding.sort_values('timestamp', inplace=True)
+            df_price_times = pd.DataFrame([x['time'] * 1000 for x in price_data], columns=['timestamp']).sort_values('timestamp')
+            df_funding = pd.DataFrame(latest_funding_records).sort_values('timestamp')
 
             merged = pd.merge_asof(
                 df_price_times, 
@@ -358,9 +357,12 @@ class DataFetcher:
                 on='timestamp', 
                 direction='backward'
             )
-            import numpy as np
-            merged['fundingRate'] = merged['fundingRate'].replace(np.nan, None)
-            funding_data = [{"time": int(row['timestamp'] / 1000), "value": row['fundingRate'] * 100 if row['fundingRate'] is not None else None} for _, row in merged.iterrows()]
+            ts_arr = merged['timestamp'].to_numpy()
+            fr_arr = merged['fundingRate'].to_numpy(dtype=float)
+            funding_data = [
+                {"time": int(ts / 1000), "value": (None if math.isnan(fr) else float(fr) * 100.0)}
+                for ts, fr in zip(ts_arr, fr_arr)
+            ]
 
         return {"price": price_data, "funding": funding_data, "funding_settlements": funding_settlements}
 
@@ -492,8 +494,7 @@ class DataFetcher:
 
         merged['rounded_time'] = (merged['time'] // period_seconds) * period_seconds
         agg_df = merged.groupby('rounded_time').agg({'sell_vol': 'sum', 'buy_vol': 'sum'}).reset_index()
-        agg_df.rename(columns={'rounded_time': 'time'}, inplace=True)
-        agg_df.sort_values('time', inplace=True)
+        agg_df = agg_df.rename(columns={'rounded_time': 'time'}).sort_values('time')
         return agg_df.to_dict('records')[-limit:]
 
     def get_exchange_breakdown(self, symbol: str, current_price: Optional[float] = None) -> Dict[str, float]:
@@ -832,23 +833,23 @@ class DataFetcher:
             ratio_to_bin = pd.Series(ratio_to_bin_arr, index=merged.index).ffill().fillna(1.0)
             ratio_to_okx = pd.Series(ratio_to_okx_arr, index=merged.index).ffill().fillna(1.0)
 
-            values = []
-            for idx, row in merged.iterrows():
-                v_okx = row['value_okx']
-                v_bin = row['value_bin']
-                if pd.notna(v_okx) and pd.notna(v_bin):
-                    values.append(v_okx + v_bin)
-                elif pd.notna(v_bin):
-                    values.append(v_bin * ratio_to_bin.loc[idx])
-                elif pd.notna(v_okx):
-                    values.append(v_okx * ratio_to_okx.loc[idx])
-                else:
-                    values.append(0.0)
-            merged['value'] = values
+            v_okx = merged['value_okx'].to_numpy(dtype=float)
+            v_bin = merged['value_bin'].to_numpy(dtype=float)
+            r_bin = ratio_to_bin.to_numpy(dtype=float)
+            r_okx = ratio_to_okx.to_numpy(dtype=float)
+            okx_ok = ~np.isnan(v_okx)
+            bin_ok = ~np.isnan(v_bin)
+            safe_okx = np.where(okx_ok, v_okx, 0.0)
+            safe_bin = np.where(bin_ok, v_bin, 0.0)
+            merged['value'] = np.where(
+                okx_ok & bin_ok,
+                safe_okx + safe_bin,
+                np.where(bin_ok, safe_bin * r_bin, np.where(okx_ok, safe_okx * r_okx, 0.0)),
+            )
         else:
             merged['value'] = merged['value_okx'].fillna(0) + merged['value_bin'].fillna(0)
 
-        merged.sort_values('time', inplace=True)
+        merged = merged.sort_values('time')
         return merged[['time', 'value']].to_dict('records')[-limit:]
 
     def fetch_order_book_depth(self, symbol: str, limit: int = 400) -> Dict:
@@ -1044,10 +1045,10 @@ class DataFetcher:
             df_bin = df_bin.groupby('rounded_time')['value'].mean().reset_index().rename(columns={'rounded_time': 'time'})
 
         if df_okx.empty:
-            df_bin.sort_values('time', inplace=True)
+            df_bin = df_bin.sort_values('time')
             return df_bin[['time', 'value']].to_dict('records')[-limit:]
         elif df_bin.empty:
-            df_okx.sort_values('time', inplace=True)
+            df_okx = df_okx.sort_values('time')
             return df_okx[['time', 'value']].to_dict('records')[-limit:]
 
         merged = pd.merge(df_okx, df_bin, on='time', how='outer', suffixes=('_okx', '_bin')).sort_values('time')
@@ -1070,23 +1071,23 @@ class DataFetcher:
             ratio_to_bin = pd.Series(ratio_to_bin_arr, index=merged.index).ffill().fillna(1.0)
             ratio_to_okx = pd.Series(ratio_to_okx_arr, index=merged.index).ffill().fillna(1.0)
 
-            values = []
-            for idx, row in merged.iterrows():
-                v_okx = row['value_okx']
-                v_bin = row['value_bin']
-                if pd.notna(v_okx) and pd.notna(v_bin):
-                    values.append((v_okx + v_bin) / 2.0)
-                elif pd.notna(v_bin):
-                    values.append(v_bin * ratio_to_bin.loc[idx])
-                elif pd.notna(v_okx):
-                    values.append(v_okx * ratio_to_okx.loc[idx])
-                else:
-                    values.append(1.0)
-            merged['value'] = values
+            v_okx = merged['value_okx'].to_numpy(dtype=float)
+            v_bin = merged['value_bin'].to_numpy(dtype=float)
+            r_bin = ratio_to_bin.to_numpy(dtype=float)
+            r_okx = ratio_to_okx.to_numpy(dtype=float)
+            okx_ok = ~np.isnan(v_okx)
+            bin_ok = ~np.isnan(v_bin)
+            safe_okx = np.where(okx_ok, v_okx, 0.0)
+            safe_bin = np.where(bin_ok, v_bin, 0.0)
+            merged['value'] = np.where(
+                okx_ok & bin_ok,
+                (safe_okx + safe_bin) / 2.0,
+                np.where(bin_ok, safe_bin * r_bin, np.where(okx_ok, safe_okx * r_okx, 1.0)),
+            )
         else:
             merged['value'] = merged['value_okx'].fillna(merged['value_bin']).fillna(1.0)
 
-        merged.sort_values('time', inplace=True)
+        merged = merged.sort_values('time')
         return merged[['time', 'value']].to_dict('records')[-limit:]
 
     def fetch_top_trader_position_ratio(self, symbol: str, period: str = '1h', limit: int = 100) -> list:
@@ -1235,8 +1236,7 @@ class DataFetcher:
 
         df = pd.DataFrame(raw_records)
         df['rounded_time'] = (df['time'] // period_seconds) * period_seconds
-        df = df.groupby('rounded_time')['value'].mean().reset_index().rename(columns={'rounded_time': 'time'})
-        df.sort_values('time', inplace=True)
+        df = df.groupby('rounded_time')['value'].mean().reset_index().rename(columns={'rounded_time': 'time'}).sort_values('time')
         return df[['time', 'value']].to_dict('records')[-limit:]
 
     def fetch_history(self, symbol: str, start_time: int, end_time: int, timeframe: str = '1h') -> List[Dict]:

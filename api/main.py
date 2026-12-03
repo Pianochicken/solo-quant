@@ -373,15 +373,14 @@ def _get_market_data_impl(
             df = pd.DataFrame(combined)
             df['time'] = df['time'].astype(int)
             # Drop duplicates keeping high-res (which is appended first)
-            df.drop_duplicates(subset=['time'], keep='first', inplace=True)
-            df.sort_values('time', inplace=True)
+            df = df.drop_duplicates(subset=['time'], keep='first').sort_values('time')
             return df.to_dict('records')
 
         price_data = data.get('price') or []
         if price_data:
             df_price = pd.DataFrame(price_data)
             df_price['time'] = df_price['time'].astype(int)
-            df_price.sort_values('time', inplace=True)
+            df_price = df_price.sort_values('time')
 
             ls_ratio_history = merge_history(ls_ratio_history_raw, ls_ratio_daily)
             taker_volume = merge_history(taker_volume_raw, taker_volume_daily)
@@ -406,7 +405,7 @@ def _get_market_data_impl(
             if data.get('funding'):
                 df_funding = pd.DataFrame(data['funding'])
                 df_funding['time'] = df_funding['time'].astype(int)
-                df_funding.sort_values('time', inplace=True)
+                df_funding = df_funding.sort_values('time')
                 
                 merged_funding = pd.merge_asof(
                     df_price[['time']], 
@@ -424,7 +423,7 @@ def _get_market_data_impl(
             if ls_ratio_history:
                 df_ls = pd.DataFrame(ls_ratio_history)
                 df_ls['time'] = df_ls['time'].astype(int)
-                df_ls.sort_values('time', inplace=True)
+                df_ls = df_ls.sort_values('time')
                 
                 merged_ls = pd.merge_asof(
                     df_price[['time']], 
@@ -444,7 +443,7 @@ def _get_market_data_impl(
             if top_ls_history:
                 df_top_ls = pd.DataFrame(top_ls_history)
                 df_top_ls['time'] = df_top_ls['time'].astype(int)
-                df_top_ls.sort_values('time', inplace=True)
+                df_top_ls = df_top_ls.sort_values('time')
 
                 merged_top_ls = pd.merge_asof(
                     df_price[['time']],
@@ -471,7 +470,7 @@ def _get_market_data_impl(
                 if cvd_raw:
                     df_cvd = pd.DataFrame(cvd_raw)
                     df_cvd['time'] = df_cvd['time'].astype(int)
-                    df_cvd.sort_values('time', inplace=True)
+                    df_cvd = df_cvd.sort_values('time')
                     
                     merged_cvd = pd.merge_asof(
                         df_price[['time']],
@@ -539,11 +538,11 @@ def _get_market_data_impl(
                     if htf_cvd_raw:
                         df_htf_price = pd.DataFrame(htf_price_list)
                         df_htf_price['time'] = df_htf_price['time'].astype(int)
-                        df_htf_price.sort_values('time', inplace=True)
+                        df_htf_price = df_htf_price.sort_values('time')
                         
                         df_htf_cvd = pd.DataFrame(htf_cvd_raw)
                         df_htf_cvd['time'] = df_htf_cvd['time'].astype(int)
-                        df_htf_cvd.sort_values('time', inplace=True)
+                        df_htf_cvd = df_htf_cvd.sort_values('time')
                         
                         merged_htf_cvd = pd.merge_asof(
                             df_htf_price[['time']],
@@ -717,6 +716,7 @@ def _get_market_data_impl(
                 min_score=min_score,
                 allowed_types=parsed_allowed_types,
                 btc_macro_history=effective_btc_history,      # Layer 4 causal per-bar BTC macro history
+                precomputed_regime_history=market_regime_history,
             )
         
         # 7 & 8. Composite Score (Market Pulse) v5 & History
@@ -1253,15 +1253,14 @@ def run_backtest(params: BacktestParams):
             taker_vol_raw = fetcher.fetch_taker_volume(formatted_symbol, period='1h', limit=hours_needed + 50)
             
             # Align CVD
-            df_price = pd.DataFrame(history)
-            df_price.sort_values('time', inplace=True)
+            df_price = pd.DataFrame(history).sort_values('time')
             
             if taker_vol_raw:
                 cvd_raw = IndicatorEngine.calculate_cvd_history(taker_vol_raw)
                 if cvd_raw:
                     df_cvd = pd.DataFrame(cvd_raw)
                     df_cvd['time'] = df_cvd['time'].astype(int)
-                    df_cvd.sort_values('time', inplace=True)
+                    df_cvd = df_cvd.sort_values('time')
                     merged_cvd = pd.merge_asof(
                         df_price[['time']],
                         df_cvd[['time', 'value']],

@@ -44,8 +44,14 @@ BREAKOUT_DN_COL    = "#f97316"   # orange   ▼
 
 def _draw_candles(ax: plt.Axes, df: pd.DataFrame) -> None:
     """Draw candlestick bodies and wicks with no edge lines."""
-    for i, (ts, row) in enumerate(df.iterrows()):
-        o, h, l, c = row["Open"], row["High"], row["Low"], row["Close"]
+    for i, (o, h, l, c) in enumerate(
+        zip(
+            df["Open"].to_numpy(dtype=float),
+            df["High"].to_numpy(dtype=float),
+            df["Low"].to_numpy(dtype=float),
+            df["Close"].to_numpy(dtype=float),
+        )
+    ):
         color = UP_CANDLE if c >= o else DOWN_CANDLE
         # Wick
         ax.plot([i, i], [l, h], color=color, linewidth=0.8, zorder=1)
@@ -134,8 +140,7 @@ def generate_candlestick_chart(
     df["Date"] = pd.to_datetime(df["Date"])
     if hasattr(df["Date"].dt, "tz") and df["Date"].dt.tz is not None:
         df["Date"] = df["Date"].dt.tz_localize(None)
-    df = df.sort_values("Date").reset_index(drop=True)
-    df.set_index("Date", inplace=True)
+    df = df.sort_values("Date").reset_index(drop=True).set_index("Date")
 
     # ── EMA calculations ──────────────────────────────────────────────────────
     df["EMA50"]  = df["Close"].ewm(span=50,  adjust=False).mean()
