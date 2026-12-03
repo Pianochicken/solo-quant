@@ -122,6 +122,8 @@ function getSignalBadge(sig: any) {
   }
 }
 
+const EMPTY_GRID_LINES: number[] = [];
+
 const TIMEFRAMES = [
   { label: '15分', value: '15m' },
   { label: '1小時', value: '1h' },
@@ -179,28 +181,61 @@ export default function Dashboard() {
   const [macroOverview, setMacroOverview] = useState<MarketOverviewItem[]>([]);
   const [isOverviewLoading, setIsOverviewLoading] = useState(false);
 
-  // Poll /api/market_overview every 60s
+  // Poll /api/market_overview every 60s (paused while tab is hidden; catches up on focus)
   useEffect(() => {
     let isMounted = true;
+    const controller = new AbortController();
+    let inFlight = false;
+    let skippedWhileHidden = false;
+    let lastFetchedAt = 0;
+
     const fetchOverview = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         setIsOverviewLoading(true);
-        const res = await getMarketOverview();
+        const res = await getMarketOverview({ signal: controller.signal });
+        lastFetchedAt = Date.now();
+        skippedWhileHidden = false;
         if (isMounted && res && res.length > 0) {
           setMacroOverview(res);
         }
-      } catch (err) {
-        console.error('Failed to load market overview', err);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.error('Failed to load market overview', err);
+        }
       } finally {
+        inFlight = false;
         if (isMounted) setIsOverviewLoading(false);
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.hidden) return;
+      if (skippedWhileHidden || Date.now() - lastFetchedAt >= 60000) {
+        skippedWhileHidden = false;
+        fetchOverview();
+      }
+    };
+
     fetchOverview();
-    const interval = setInterval(fetchOverview, 60000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        skippedWhileHidden = true;
+        return;
+      }
+      fetchOverview();
+    }, 60000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
       isMounted = false;
+      controller.abort();
       clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, []);
 
@@ -215,14 +250,19 @@ export default function Dashboard() {
     isFirstLoad.current = true;
   }, [symbol, timeframe, signalConfig, strategyMode]);
 
-  // Fetch Data Loop
+  // Fetch Data Loop (paused while tab is hidden; refreshes immediately on focus if overdue)
   useEffect(() => {
     let isMounted = true;
     const controller = new AbortController();
     const limit = strategyMode === 'macro_cycle' ? 1800 : 1000;
     const pollIntervalMs = strategyMode === 'macro_cycle' ? 60000 : 15000;
+    let inFlight = false;
+    let skippedWhileHidden = false;
+    let lastFetchedAt = 0;
 
     const fetchData = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         setError(null);
         if (!isFirstLoad.current) {
@@ -234,6 +274,8 @@ export default function Dashboard() {
           signal: controller.signal,
           strategyMode,
         });
+        lastFetchedAt = Date.now();
+        skippedWhileHidden = false;
         if (!isMounted) return;
 
         setData(market);
@@ -249,15 +291,37 @@ export default function Dashboard() {
         setLoading(false);
         setFetching(false);
         setSignalPhase('idle');
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.hidden) return;
+      if (skippedWhileHidden || Date.now() - lastFetchedAt >= pollIntervalMs) {
+        skippedWhileHidden = false;
+        fetchData();
       }
     };
 
     fetchData();
-    const interval = setInterval(fetchData, pollIntervalMs);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        skippedWhileHidden = true;
+        return;
+      }
+      fetchData();
+    }, pollIntervalMs);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
       isMounted = false;
       controller.abort();
       clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [symbol, timeframe, signalConfig, strategyMode]);
 
@@ -712,7 +776,7 @@ export default function Dashboard() {
                 strategyMode={strategyMode}
                 data={data?.data || null}
                 indicators={data?.indicators || null}
-                gridLines={[]}
+                gridLines={EMPTY_GRID_LINES}
               />
             </div>
 

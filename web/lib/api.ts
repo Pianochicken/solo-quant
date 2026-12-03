@@ -184,6 +184,73 @@ export function shiftTimes(obj: any, offsetSec: number) {
     }
 }
 
+function shiftTimeObject(obj: any, offsetSec: number) {
+    if (obj && typeof obj === 'object' && typeof obj.time === 'number') {
+        obj.time += offsetSec;
+    }
+}
+
+function shiftTimeArray(arr: any[] | null | undefined, offsetSec: number) {
+    if (!Array.isArray(arr)) return;
+    for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
+        if (item && typeof item.time === 'number') {
+            item.time += offsetSec;
+        }
+    }
+}
+
+export function shiftMarketDataTimes(payload: any, offsetSec: number) {
+    if (!payload || typeof payload !== 'object' || offsetSec === 0) return;
+
+    const d = payload.data;
+    if (d && typeof d === 'object') {
+        shiftTimeArray(d.price, offsetSec);
+        shiftTimeArray(d.funding, offsetSec);
+        shiftTimeArray(d.funding_settlements, offsetSec);
+    }
+
+    const ind = payload.indicators;
+    if (ind && typeof ind === 'object') {
+        shiftTimeArray(ind.lsur_history, offsetSec);
+        shiftTimeArray(ind.lsur_z_history, offsetSec);
+        shiftTimeArray(ind.top_ls_history, offsetSec);
+        shiftTimeArray(ind.top_ls_z_history, offsetSec);
+        shiftTimeArray(ind.lsur_markers, offsetSec);
+        shiftTimeArray(ind.cvd_history, offsetSec);
+        shiftTimeArray(ind.open_interest, offsetSec);
+        shiftTimeArray(ind.ema_20, offsetSec);
+        shiftTimeArray(ind.ema_fast, offsetSec);
+        shiftTimeArray(ind.ema_slow, offsetSec);
+        shiftTimeArray(ind.rsi_history, offsetSec);
+        shiftTimeArray(ind.market_regime_history, offsetSec);
+        shiftTimeArray(ind.composite_score_history, offsetSec);
+        shiftTimeArray(ind.donchian_channel, offsetSec);
+        shiftTimeArray(ind.macro_cycle_zones, offsetSec);
+        shiftTimeObject(ind.market_regime, offsetSec);
+        shiftTimeObject(ind.mtf_4h_regime, offsetSec);
+        if (ind.macro_cycle_state && typeof ind.macro_cycle_state === 'object') {
+            shiftTimeObject(ind.macro_cycle_state.latest_event, offsetSec);
+        }
+    }
+}
+
+export function shiftMarketOverviewTimes(items: MarketOverviewItem[], offsetSec: number) {
+    if (!Array.isArray(items) || offsetSec === 0) return;
+    for (let i = 0; i < items.length; i++) {
+        shiftTimeObject(items[i]?.latest_signal, offsetSec);
+    }
+}
+
+export function shiftSignalBacktestTimes(result: any, offsetSec: number) {
+    if (!result || typeof result !== 'object' || offsetSec === 0) return;
+    shiftTimeArray(result.equity_curve, offsetSec);
+    shiftTimeArray(result.trades, offsetSec);
+    shiftTimeArray(result.signals_used, offsetSec);
+    shiftTimeArray(result.price_data, offsetSec);
+    shiftTimeArray(result.macro_cycle_zones, offsetSec);
+}
+
 export async function getMarketData(
     symbol: string,
     timeframe: string = '1h',
@@ -213,7 +280,7 @@ export async function getMarketData(
         const data = await res.json();
         const tzOffsetSec = getTimezoneOffsetSec();
         if (tzOffsetSec !== 0) {
-            shiftTimes(data, tzOffsetSec);
+            shiftMarketDataTimes(data, tzOffsetSec);
         }
         return data;
     } catch (error) {
@@ -246,18 +313,20 @@ export interface MarketOverviewItem {
     } | null;
 }
 
-export async function getMarketOverview(): Promise<MarketOverviewItem[]> {
+export async function getMarketOverview(options?: { signal?: AbortSignal }): Promise<MarketOverviewItem[]> {
     try {
-        const res = await fetch(`${API_BASE}/api/market_overview`);
+        const res = await fetch(`${API_BASE}/api/market_overview`, { signal: options?.signal });
         if (!res.ok) throw new Error('Failed to fetch market overview');
         const data: MarketOverviewItem[] = await res.json();
         const tzOffsetSec = getTimezoneOffsetSec();
         if (tzOffsetSec !== 0) {
-            shiftTimes(data, tzOffsetSec);
+            shiftMarketOverviewTimes(data, tzOffsetSec);
         }
         return data;
     } catch (error) {
-        console.error(error);
+        if ((error as any)?.name !== 'AbortError') {
+            console.error(error);
+        }
         throw error;
     }
 }
@@ -468,7 +537,7 @@ export async function runSignalBacktest(params: SignalBacktestParams): Promise<S
     const data = await res.json();
     const tzOffsetSec = getTimezoneOffsetSec();
     if (tzOffsetSec !== 0) {
-        shiftTimes(data, tzOffsetSec);
+        shiftSignalBacktestTimes(data, tzOffsetSec);
     }
     return data;
 }

@@ -3,6 +3,20 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-03] v0.8.4 - Performance Optimization Layer 4 (Frontend Visibility Polling Throttling, Targeted `shiftTimes` & `AdvancedChart` Render Optimization)
+- **Targeted O(N) Time Shifters & Abortable Overview Polling (`web/lib/api.ts`, `web/app/page.tsx`)**:
+  - Added `shiftMarketDataTimes()`, `shiftMarketOverviewTimes()`, and `shiftSignalBacktestTimes()` to shift exact timestamped arrays/objects in a single linear pass instead of recursive full-object traversal (`shiftTimes()` retained for backward compatibility), plus optional `AbortSignal` on `getMarketOverview()`.
+  - Added `document.hidden` / `visibilitychange` throttling (`inFlight` + `skippedWhileHidden` + immediate catch-up when returning to foreground) on both the 60s overview poll and the 15s/60s main market data poll in `web/app/page.tsx`.
+  - Replaced inline `gridLines={[]}` prop on `<AdvancedChart />` with stable `EMPTY_GRID_LINES`, restoring `React.memo(AdvancedChart)` protection across unrelated UI state updates.
+- **Persistent Crosshair Subscriptions, Signature Guard & Decoupled Overlays (`web/components/AdvancedChart.tsx`)**:
+  - Moved the 7-chart crosshair move subscriptions into the mount-only initialization effect reading live lookup maps via `crosshairMapsRef`, eliminating listener teardown/re-subscription on every poll or overlay toggle.
+  - Added O(1) `lastCoreDataSigRef` payload signature guard to skip redundant `setData()` calls and Map allocations on unchanged background polls, and unified series whitespace alignment + map construction into a single pass (`alignSeriesWithMap`).
+  - Split `showCycleZones`, `showDonchian`, `showPoc`, `showWhaleRatio`/`showRetailRatio`, and `gridLines` into independent lightweight `useEffect`s so toggling any overlay updates only its own series.
+- **Verification**:
+  - `cd web && ./node_modules/.bin/tsc --noEmit && npm run build`: exited cleanly (`✓ Compiled successfully in 2.3s`).
+  - Targeted vs recursive `shiftTimes` benchmark (Node, 50 iterations over live JSON): **100% byte-for-byte JSON parity** (`true`) across `BTC 4h (1000)` (`30.39ms -> 6.95ms`, **4.37x**), `BTC 1d macro_cycle (1800)` (`49.41ms -> 10.94ms`, **4.52x**), `Market Overview` (`0.11ms -> 0.01ms`, **8.89x**), and `SignalBacktestResult`.
+  - Rebuilt `nextjs` container (`docker compose up -d --build nextjs`) and verified live HTTP `200` across `http://127.0.0.1:3000/`, `http://127.0.0.1:3000/backtest`, and `http://127.0.0.1:8000/`.
+
 ## [2026-12-03] v0.8.3 - Performance Optimization Layer 3 (Python/Pandas Vectorization, Zero `iterrows`/`inplace=True` & Regime Dedup)
 - **Complete Removal of `.iterrows()` & `inplace=True` Across Production `api/` Modules (`api/core/fetcher.py`, `api/core/indicators.py`, `api/core/macro_cycle.py`, `api/quant/macro_cycle_backtester.py`, `api/core/utils/chart.py`, `api/main.py`)**:
   - Vectorized `DataFetcher` causal OI & LSUR overlap scaling (`np.where` over NumPy arrays replacing row-by-row `.iterrows()` + `.loc[idx]`), funding alignment output, and Pandas CoW-safe reassignments across all sorting/dedup calls.

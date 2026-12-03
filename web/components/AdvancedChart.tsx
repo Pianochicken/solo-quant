@@ -6,6 +6,66 @@ import { getThresholds } from '@/lib/thresholds';
 import { getPricePrecision } from '@/lib/utils';
 import { MacroCycleState, MacroCycleZonePoint, StrategyMode } from '@/lib/api';
 
+const EMPTY_GRID_LINES: number[] = [];
+
+interface CrosshairMaps {
+    priceMap: Map<number, any>;
+    rsiMap: Map<number, any>;
+    cvdMap: Map<number, any>;
+    oiMap: Map<number, any>;
+    topLsMap: Map<number, any>;
+    lsurMap: Map<number, any>;
+    lsurZMap: Map<number, any>;
+    fundingMap: Map<number, any>;
+    pulseMap: Map<number, any>;
+    regimeMap: Map<number, any>;
+    markersMap: Map<number, any>;
+    zoneMap: Map<number, MacroCycleZonePoint>;
+}
+
+const createEmptyCrosshairMaps = (): CrosshairMaps => ({
+    priceMap: new Map(),
+    rsiMap: new Map(),
+    cvdMap: new Map(),
+    oiMap: new Map(),
+    topLsMap: new Map(),
+    lsurMap: new Map(),
+    lsurZMap: new Map(),
+    fundingMap: new Map(),
+    pulseMap: new Map(),
+    regimeMap: new Map(),
+    markersMap: new Map(),
+    zoneMap: new Map(),
+});
+
+const alignSeriesWithMap = (
+    priceTimes: Time[],
+    rawArray: any[] | null | undefined,
+    mapFn: (item: any, i: number, arr: any[]) => any
+) => {
+    const map = new Map<number, any>();
+    if (!Array.isArray(rawArray) || rawArray.length === 0) {
+        return { series: [] as any[], map };
+    }
+    const rawMap = new Map<number, any>();
+    for (let i = 0; i < rawArray.length; i++) {
+        const mapped = mapFn(rawArray[i], i, rawArray);
+        rawMap.set(mapped.time as number, mapped);
+    }
+    const series = new Array(priceTimes.length);
+    for (let i = 0; i < priceTimes.length; i++) {
+        const t = priceTimes[i];
+        const pt = rawMap.get(t as number);
+        if (pt !== undefined) {
+            series[i] = pt;
+            map.set(t as number, pt);
+        } else {
+            series[i] = { time: t };
+        }
+    }
+    return { series, map };
+};
+
 interface AdvancedChartProps {
     symbol: string;
     timeframe?: string;
@@ -50,9 +110,11 @@ interface AdvancedChartProps {
     gridLines?: number[];
 }
 
-function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', data, indicators, gridLines = [] }: AdvancedChartProps) {
+function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', data, indicators, gridLines = EMPTY_GRID_LINES }: AdvancedChartProps) {
     const T = getThresholds(timeframe);
     const isSyncingRef = useRef(false);
+    const crosshairMapsRef = useRef<CrosshairMaps>(createEmptyCrosshairMaps());
+    const lastCoreDataSigRef = useRef<string>('');
     // Container Refs
     const chartContainerRef = useRef<HTMLDivElement>(null);
     const rsiContainerRef = useRef<HTMLDivElement>(null);
@@ -353,8 +415,100 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
             });
         });
 
-        // Sync Crosshair (Manual propagation) handled in the Data effect to access data points
-        // We will just expose the charts to a higher scope or rely on useEffect dependencies.
+        // Sync Crosshair (attached once; reads live maps from crosshairMapsRef.current)
+        const syncTargets = [
+            { api: chart, series: mainSeriesRef.current, key: 'priceMap' as const },
+            { api: rsiChart, series: rsiSeriesRef.current, key: 'rsiMap' as const },
+            { api: cvdChart, series: cvdSeriesRef.current, key: 'cvdMap' as const },
+            { api: oiChart, series: oiSeriesRef.current, key: 'oiMap' as const },
+            { api: fundingChart, series: fundingSeriesRef.current, key: 'fundingMap' as const },
+            { api: pulseChart, series: pulseSeriesRef.current, key: 'pulseMap' as const },
+            { api: regimeChart, series: regimeSeriesRef.current, key: 'regimeMap' as const },
+        ];
+
+        const syncCrosshairHandler = (sourceChartApi: IChartApi, param: any) => {
+            const maps = crosshairMapsRef.current;
+
+            // Handle Marker Tooltip (show when hovering over a marker time)
+            if (param.time && param.point && maps.markersMap.size > 0 && sourceChartApi === chart) {
+                const marker = maps.markersMap.get(param.time as number);
+                if (marker && marker.text) {
+                    setHoveredMarker({
+                        x: param.point.x,
+                        y: param.point.y,
+                        text: marker.text,
+                        color: marker.color
+                    });
+                } else {
+                    setHoveredMarker(null);
+                }
+            } else if (!param.time) {
+                setHoveredMarker(null);
+            }
+
+            if (!param.time) {
+                syncTargets.forEach(c => {
+                    if (c.api !== sourceChartApi) {
+                        c.api.clearCrosshairPosition();
+                    }
+                });
+                setMayerLegendValue(null);
+                setCycleZoneLegend(null);
+                setRsiLegendValue(null);
+                setCvdLegendValue(null);
+                setOiLegendValue(null);
+                setTopLsLegendValue(null);
+                setLsurLegendValue(null);
+                setLsurZLegendValue(null);
+                setFundingLegendValue(null);
+                setPulseLegendValue(null);
+                setRegimeLegendValue(null);
+                return;
+            }
+
+            // Update Positioning Overlay & Macro Zone Legends on hover (O(1) Map lookups)
+            const tHover = param.time as number;
+            const zonePt = maps.zoneMap.get(tHover);
+            setMayerLegendValue(typeof zonePt?.mayer === 'number' ? zonePt.mayer : null);
+            setCycleZoneLegend(zonePt?.zone && zonePt.zone !== 'neutral' ? zonePt.zone : null);
+            const topLsPt = maps.topLsMap.get(tHover);
+            const lsurPt = maps.lsurMap.get(tHover);
+            const lsurZPt = maps.lsurZMap.get(tHover);
+            setTopLsLegendValue(typeof topLsPt?.value === 'number' ? topLsPt.value : null);
+            setLsurLegendValue(typeof lsurPt?.value === 'number' ? lsurPt.value : null);
+            setLsurZLegendValue(typeof lsurZPt?.value === 'number' ? lsurZPt.value : null);
+
+            syncTargets.forEach(c => {
+                if (!c.series) return;
+                const pointData = maps[c.key].get(tHover);
+
+                if (c.api === rsiChart) setRsiLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
+                if (c.api === cvdChart) setCvdLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
+                if (c.api === oiChart) setOiLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
+                if (c.api === fundingChart) setFundingLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
+                if (c.api === pulseChart) setPulseLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
+                if (c.api === regimeChart) setRegimeLegendValue(pointData?.regime ? { regime: pointData.regime, direction: pointData.direction } : null);
+
+                if (c.api !== sourceChartApi && pointData) {
+                    let crosshairValue = pointData.value;
+                    if (crosshairValue === undefined && pointData.close !== undefined) {
+                        crosshairValue = pointData.close;
+                    }
+                    if (crosshairValue !== undefined && !isNaN(crosshairValue)) {
+                        c.api.setCrosshairPosition(crosshairValue, param.time, c.series as any);
+                    }
+                }
+            });
+        };
+
+        const unsubscribeCrosshairHandlers: (() => void)[] = [];
+        syncTargets.forEach(c => {
+            const handler = (param: any) => syncCrosshairHandler(c.api, param);
+            c.api.subscribeCrosshairMove(handler);
+            unsubscribeCrosshairHandlers.push(() => {
+                c.api.unsubscribeCrosshairMove(handler);
+            });
+        });
 
 
         // Resize Handler
@@ -377,6 +531,7 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
 
         return () => {
             window.removeEventListener('resize', handleResize);
+            unsubscribeCrosshairHandlers.forEach(unsub => unsub());
             charts.forEach(c => c.remove());
         };
     }, []);
@@ -393,16 +548,65 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
         });
     }, [symbol, data?.price]);
 
-    // 2. DATA UPDATE
+    // 2. CORE DATA UPDATE (guarded by O(1) payload signature; leaves overlays & listeners untouched)
     useEffect(() => {
-        if (!mainSeriesRef.current || !data) return;
+        if (!mainSeriesRef.current || !data) {
+            lastCoreDataSigRef.current = '';
+            return;
+        }
+
+        const pArr = data.price || [];
+        const lastP = pArr.length ? pArr[pArr.length - 1] : null;
+        const mkArr = indicators?.lsur_markers || [];
+        const lastMk = mkArr.length ? mkArr[mkArr.length - 1] : null;
+        const oiArr = indicators?.open_interest || [];
+        const lastOi = oiArr.length ? oiArr[oiArr.length - 1] : null;
+        const cvdArr = indicators?.cvd_history || [];
+        const lastCvd = cvdArr.length ? cvdArr[cvdArr.length - 1] : null;
+        const fundArr = data.funding || [];
+        const lastFund = fundArr.length ? fundArr[fundArr.length - 1] : null;
+        const pulseArr = (indicators as any)?.composite_score_history || [];
+        const lastPulse = pulseArr.length ? pulseArr[pulseArr.length - 1] : null;
+        const rsiArr = indicators?.rsi_history || [];
+        const lastRsi = rsiArr.length ? rsiArr[rsiArr.length - 1] : null;
+        const topLsArr = indicators?.top_ls_history || [];
+        const lastTopLs = topLsArr.length ? topLsArr[topLsArr.length - 1] : null;
+        const lsurArr = indicators?.lsur_history || [];
+        const lastLsur = lsurArr.length ? lsurArr[lsurArr.length - 1] : null;
+        const zoneArr = indicators?.macro_cycle_zones || [];
+        const lastZone = zoneArr.length ? zoneArr[zoneArr.length - 1] : null;
+        const regArr = indicators?.market_regime_history || [];
+        const lastReg = regArr.length ? regArr[regArr.length - 1] : null;
+
+        const coreSig = [
+            symbol, timeframe, strategyMode,
+            pArr.length, pArr[0]?.time, lastP?.time, lastP?.open, lastP?.high, lastP?.low, lastP?.close, lastP?.volume,
+            mkArr.length, lastMk?.time, lastMk?.text,
+            oiArr.length, lastOi?.time, lastOi?.value,
+            cvdArr.length, lastCvd?.value,
+            fundArr.length, lastFund?.value,
+            pulseArr.length, lastPulse?.value,
+            rsiArr.length, lastRsi?.value,
+            topLsArr.length, lastTopLs?.time, lastTopLs?.value,
+            lsurArr.length, lastLsur?.time, lastLsur?.value,
+            indicators?.lsur_z_history?.length ?? 0,
+            indicators?.ema_20?.length ?? 0,
+            indicators?.ema_fast?.length ?? 0,
+            zoneArr.length, lastZone?.zone, lastZone?.mayer,
+            regArr.length, lastReg?.regime, lastReg?.direction,
+        ].join('|');
+
+        if (coreSig === lastCoreDataSigRef.current) {
+            return;
+        }
+        lastCoreDataSigRef.current = coreSig;
 
         // Update Price
-        mainSeriesRef.current.setData(data.price);
+        mainSeriesRef.current.setData(pArr);
 
         // Update LSUR Z-Score / Macro Cycle Markers on Price Chart
-        if (indicators?.lsur_markers && indicators.lsur_markers.length > 0) {
-            const markers = indicators.lsur_markers
+        if (mkArr.length > 0) {
+            const markers = mkArr
                 .filter(m => m.time && m.position && m.color && (m.shape === 'arrowUp' || m.shape === 'arrowDown'))
                 .map(m => {
                     const markerData: any = {
@@ -419,7 +623,6 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
                 })
                 .sort((a, b) => (a.time as number) - (b.time as number));
 
-            // v5 API: createSeriesMarkers returns a plugin with setMarkers()
             if (markersPluginRef.current) {
                 markersPluginRef.current.setMarkers(markers);
             } else {
@@ -427,28 +630,6 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
             }
         } else if (markersPluginRef.current) {
             markersPluginRef.current.setMarkers([]);
-        }
-
-        // Update Macro Cycle Background Risk Zones
-        if (cycleZoneSeriesRef.current) {
-            if (strategyMode === 'macro_cycle' && showCycleZones && indicators?.macro_cycle_zones && indicators.macro_cycle_zones.length > 0) {
-                const zoneColorMap: Record<string, string> = {
-                    euphoria_top: 'rgba(245, 158, 11, 0.16)',
-                    bear_value: 'rgba(16, 185, 129, 0.15)',
-                    regional_value: 'rgba(34, 197, 94, 0.12)',
-                    bear_regime: 'rgba(239, 68, 68, 0.10)',
-                };
-                cycleZoneSeriesRef.current.setData(
-                    indicators.macro_cycle_zones.map(z => {
-                        const col = zoneColorMap[z.zone];
-                        return col
-                            ? { time: z.time as Time, value: 1, color: col }
-                            : { time: z.time as Time, value: 0, color: 'rgba(0, 0, 0, 0)' };
-                    })
-                );
-            } else {
-                cycleZoneSeriesRef.current.setData([]);
-            }
         }
 
         // Update EMA Lines
@@ -472,8 +653,176 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
             );
         }
 
-        // Update Donchian Channel Lines
-        if (showDonchian) {
+        const priceTimes = pArr.map(p => p.time as Time);
+
+        // Update RSI + Map in single pass
+        let rsiMap = new Map<number, any>();
+        if (rsiSeriesRef.current && indicators?.rsi_history) {
+            const aligned = alignSeriesWithMap(priceTimes, indicators.rsi_history, item => ({
+                time: item.time as Time,
+                value: item.value
+            }));
+            rsiMap = aligned.map;
+            rsiSeriesRef.current.setData(aligned.series);
+        }
+
+        // Update CVD + Map in single pass
+        let cvdMap = new Map<number, any>();
+        if (cvdSeriesRef.current && indicators?.cvd_history) {
+            const aligned = alignSeriesWithMap(priceTimes, indicators.cvd_history, item => ({
+                time: item.time as Time,
+                value: item.value
+            }));
+            cvdMap = aligned.map;
+            cvdSeriesRef.current.setData(aligned.series);
+        }
+
+        // Update OI + Map in single pass
+        let oiMap = new Map<number, any>();
+        if (oiSeriesRef.current && indicators?.open_interest) {
+            const aligned = alignSeriesWithMap(priceTimes, indicators.open_interest, (item, index, arr) => {
+                const prev = arr[index - 1]?.value || item.value;
+                const color = item.value >= prev ? 'rgba(38, 166, 154, 0.6)' : 'rgba(239, 83, 80, 0.6)';
+                return {
+                    time: item.time as Time,
+                    value: item.value,
+                    color: color
+                };
+            });
+            oiMap = aligned.map;
+            oiSeriesRef.current.setData(aligned.series);
+        }
+
+        // Update Funding + Map in single pass
+        let fundingMap = new Map<number, any>();
+        if (fundingSeriesRef.current && data.funding) {
+            const validFunding = data.funding.filter(
+                (item: any) => item && item.value !== null && item.value !== undefined
+            );
+            const aligned = alignSeriesWithMap(priceTimes, validFunding, item => {
+                const color = item.value >= 0 ? '#10b981' : '#ef4444';
+                return {
+                    time: item.time as Time,
+                    value: item.value,
+                    color: color
+                };
+            });
+            fundingMap = aligned.map;
+            fundingSeriesRef.current.setData(aligned.series);
+        }
+
+        // Update Market Pulse + Map in single pass
+        let pulseMap = new Map<number, any>();
+        if (pulseSeriesRef.current && (indicators as any)?.composite_score_history) {
+            const aligned = alignSeriesWithMap(priceTimes, (indicators as any).composite_score_history, item => {
+                let color = '#a8a29e';
+                if (item.value >= 80) color = '#ef4444';
+                else if (item.value <= 20) color = '#10b981';
+                return {
+                    time: item.time as Time,
+                    value: item.value,
+                    color: color
+                };
+            });
+            pulseMap = aligned.map;
+            pulseSeriesRef.current.setData(aligned.series);
+        }
+
+        // Update Regime Chart + Map in single pass
+        let regimeMap = new Map<number, any>();
+        if (regimeSeriesRef.current && indicators?.market_regime_history) {
+            const aligned = alignSeriesWithMap(priceTimes, indicators.market_regime_history, item => {
+                let color = '#f59e0b';
+                if (item.regime === 'trending') {
+                    if (item.direction === 'up') color = '#10b981';
+                    else if (item.direction === 'down') color = '#ef4444';
+                }
+                return {
+                    time: item.time as Time,
+                    value: 1,
+                    color: color,
+                    regime: item.regime,
+                    direction: item.direction
+                };
+            });
+            regimeMap = aligned.map;
+            regimeSeriesRef.current.setData(aligned.series);
+        }
+
+        const priceMap = new Map<number, any>();
+        for (let i = 0; i < pArr.length; i++) {
+            priceMap.set(pArr[i].time as number, pArr[i]);
+        }
+
+        const topLsMap = new Map<number, any>();
+        for (let i = 0; i < topLsArr.length; i++) {
+            topLsMap.set(topLsArr[i].time, topLsArr[i]);
+        }
+
+        const lsurMap = new Map<number, any>();
+        for (let i = 0; i < lsurArr.length; i++) {
+            lsurMap.set(lsurArr[i].time, lsurArr[i]);
+        }
+
+        const lsurZMap = new Map<number, any>();
+        const zHistArr = indicators?.lsur_z_history || [];
+        for (let i = 0; i < zHistArr.length; i++) {
+            lsurZMap.set(zHistArr[i].time, zHistArr[i]);
+        }
+
+        const markersMap = new Map<number, any>();
+        for (let i = 0; i < mkArr.length; i++) {
+            markersMap.set(mkArr[i].time, mkArr[i]);
+        }
+
+        const zoneMap = new Map<number, MacroCycleZonePoint>();
+        for (let i = 0; i < zoneArr.length; i++) {
+            zoneMap.set(zoneArr[i].time, zoneArr[i]);
+        }
+
+        crosshairMapsRef.current = {
+            priceMap,
+            rsiMap,
+            cvdMap,
+            oiMap,
+            topLsMap,
+            lsurMap,
+            lsurZMap,
+            fundingMap,
+            pulseMap,
+            regimeMap,
+            markersMap,
+            zoneMap,
+        };
+    }, [symbol, timeframe, strategyMode, data, indicators]);
+
+    // 2B. DECOUPLED OVERLAYS: Macro Cycle Background Risk Zones
+    useEffect(() => {
+        if (!cycleZoneSeriesRef.current) return;
+        if (strategyMode === 'macro_cycle' && showCycleZones && indicators?.macro_cycle_zones && indicators.macro_cycle_zones.length > 0) {
+            const zoneColorMap: Record<string, string> = {
+                euphoria_top: 'rgba(245, 158, 11, 0.16)',
+                bear_value: 'rgba(16, 185, 129, 0.15)',
+                regional_value: 'rgba(34, 197, 94, 0.12)',
+                bear_regime: 'rgba(239, 68, 68, 0.10)',
+            };
+            cycleZoneSeriesRef.current.setData(
+                indicators.macro_cycle_zones.map(z => {
+                    const col = zoneColorMap[z.zone];
+                    return col
+                        ? { time: z.time as Time, value: 1, color: col }
+                        : { time: z.time as Time, value: 0, color: 'rgba(0, 0, 0, 0)' };
+                })
+            );
+        } else {
+            cycleZoneSeriesRef.current.setData([]);
+        }
+    }, [strategyMode, showCycleZones, indicators?.macro_cycle_zones]);
+
+    // 2C. DECOUPLED OVERLAYS: Donchian Channel Bands
+    useEffect(() => {
+        if (!donchianUpperSeriesRef.current || !donchianLowerSeriesRef.current) return;
+        if (showDonchian && data?.price && data.price.length > 0) {
             let donchianList = (indicators as any)?.donchian_channel;
             if (!donchianList || donchianList.length === 0) {
                 const period = (timeframe === '15m' || timeframe === '1h') ? 48 : 20;
@@ -493,364 +842,115 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
                     }
                 }
             }
-            if (donchianUpperSeriesRef.current && donchianLowerSeriesRef.current) {
-                donchianUpperSeriesRef.current.setData(
-                    donchianList.map((d: any) => ({ time: d.time as Time, value: d.upper }))
-                );
-                donchianLowerSeriesRef.current.setData(
-                    donchianList.map((d: any) => ({ time: d.time as Time, value: d.lower }))
-                );
-            }
+            donchianUpperSeriesRef.current.setData(
+                donchianList.map((d: any) => ({ time: d.time as Time, value: d.upper }))
+            );
+            donchianLowerSeriesRef.current.setData(
+                donchianList.map((d: any) => ({ time: d.time as Time, value: d.lower }))
+            );
         } else {
-            if (donchianUpperSeriesRef.current) donchianUpperSeriesRef.current.setData([]);
-            if (donchianLowerSeriesRef.current) donchianLowerSeriesRef.current.setData([]);
+            donchianUpperSeriesRef.current.setData([]);
+            donchianLowerSeriesRef.current.setData([]);
         }
+    }, [showDonchian, data?.price, indicators?.donchian_channel, timeframe]);
 
-        // Update VP POC Line
-        if (mainSeriesRef.current) {
-            if (pocLineRef.current) {
-                mainSeriesRef.current.removePriceLine(pocLineRef.current);
-                pocLineRef.current = null;
+    // 2D. DECOUPLED OVERLAYS: Volume Profile POC Line
+    useEffect(() => {
+        const series = mainSeriesRef.current;
+        if (!series) return;
+        if (pocLineRef.current) {
+            series.removePriceLine(pocLineRef.current);
+            pocLineRef.current = null;
+        }
+        if (showPoc && data?.price && data.price.length > 0) {
+            let minPrice = Infinity;
+            let maxPrice = -Infinity;
+            for (const p of data.price) {
+                if (p.low < minPrice) minPrice = p.low;
+                if (p.high > maxPrice) maxPrice = p.high;
             }
-            if (showPoc && data.price && data.price.length > 0) {
-                let minPrice = Infinity;
-                let maxPrice = -Infinity;
+            if (minPrice < maxPrice) {
+                const binCount = 40;
+                const binSize = (maxPrice - minPrice) / binCount;
+                const bins = new Float64Array(binCount);
                 for (const p of data.price) {
-                    if (p.low < minPrice) minPrice = p.low;
-                    if (p.high > maxPrice) maxPrice = p.high;
+                    const mid = (p.high + p.low) / 2;
+                    const vol = p.volume || 1;
+                    const binIdx = Math.min(binCount - 1, Math.max(0, Math.floor((mid - minPrice) / binSize)));
+                    bins[binIdx] += vol;
                 }
-                if (minPrice < maxPrice) {
-                    const binCount = 40;
-                    const binSize = (maxPrice - minPrice) / binCount;
-                    const bins = new Float64Array(binCount);
-                    for (const p of data.price) {
-                        const mid = (p.high + p.low) / 2;
-                        const vol = p.volume || 1;
-                        const binIdx = Math.min(binCount - 1, Math.max(0, Math.floor((mid - minPrice) / binSize)));
-                        bins[binIdx] += vol;
+                let maxVol = -1;
+                let pocBin = 0;
+                for (let b = 0; b < binCount; b++) {
+                    if (bins[b] > maxVol) {
+                        maxVol = bins[b];
+                        pocBin = b;
                     }
-                    let maxVol = -1;
-                    let pocBin = 0;
-                    for (let b = 0; b < binCount; b++) {
-                        if (bins[b] > maxVol) {
-                            maxVol = bins[b];
-                            pocBin = b;
-                        }
-                    }
-                    const pocPrice = minPrice + (pocBin + 0.5) * binSize;
-                    pocLineRef.current = mainSeriesRef.current.createPriceLine({
-                        price: pocPrice,
-                        color: '#f59e0b',
-                        lineWidth: 2,
-                        lineStyle: LineStyle.Dashed,
-                        axisLabelVisible: true,
-                        title: 'POC 籌碼峰',
-                    });
                 }
+                const pocPrice = minPrice + (pocBin + 0.5) * binSize;
+                pocLineRef.current = series.createPriceLine({
+                    price: pocPrice,
+                    color: '#f59e0b',
+                    lineWidth: 2,
+                    lineStyle: LineStyle.Dashed,
+                    axisLabelVisible: true,
+                    title: 'POC 籌碼峰',
+                });
             }
         }
+    }, [showPoc, data?.price]);
 
-        // Helper to perfectly align indicator timelines with the main price chart
-        // by filling missing records with whitespace data { time: t }
-        const priceTimes = data.price.map(p => p.time as Time);
-        const alignData = (rawArray: any[], mapFn: (item: any, i: number, arr: any[]) => any) => {
-            if (!Array.isArray(rawArray) || rawArray.length === 0) return [];
-            const mapped = rawArray.map(mapFn);
-            const dataMap = new Map();
-            mapped.forEach(item => dataMap.set(item.time, item));
-            return priceTimes.map(t => {
-                if (dataMap.has(t)) return dataMap.get(t);
-                return { time: t }; // whitespace
-            });
-        };
-
-        // Update RSI
-        let rsiData: any[] = [];
-        if (rsiSeriesRef.current && indicators?.rsi_history) {
-            rsiData = alignData(indicators.rsi_history, item => ({
-                time: item.time as Time,
-                value: item.value
-            }));
-            rsiSeriesRef.current.setData(rsiData);
+    // 2E. DECOUPLED OVERLAYS: Whale & Retail Positioning Ratios on OI Chart
+    useEffect(() => {
+        const pArr = data?.price;
+        if (!pArr || pArr.length === 0) {
+            if (topLsSeriesRef.current) topLsSeriesRef.current.setData([]);
+            if (lsurSeriesRef.current) lsurSeriesRef.current.setData([]);
+            return;
         }
-
-        // Update CVD
-        let cvdData: any[] = [];
-        if (cvdSeriesRef.current && indicators?.cvd_history) {
-            cvdData = alignData(indicators.cvd_history, item => ({
-                time: item.time as Time,
-                value: item.value
-            }));
-            cvdSeriesRef.current.setData(cvdData);
-        }
-
-        // Update OI
-        let oiData: any[] = [];
-        if (oiSeriesRef.current && indicators?.open_interest) {
-            oiData = alignData(indicators.open_interest, (item, index, arr) => {
-                const prev = arr[index - 1]?.value || item.value;
-                const color = item.value >= prev ? 'rgba(38, 166, 154, 0.6)' : 'rgba(239, 83, 80, 0.6)';
-                return {
-                    time: item.time as Time,
-                    value: item.value,
-                    color: color
-                };
-            });
-            oiSeriesRef.current.setData(oiData);
-        }
-
-        // Update Top Trader Position Ratio & Global Account LSUR overlays on OI chart (independent left scale)
+        const priceTimes = pArr.map(p => p.time as Time);
         if (topLsSeriesRef.current) {
             if (showWhaleRatio && indicators?.top_ls_history && indicators.top_ls_history.length > 0) {
-                const topLsData = alignData(indicators.top_ls_history, item => ({
+                const aligned = alignSeriesWithMap(priceTimes, indicators.top_ls_history, item => ({
                     time: item.time as Time,
                     value: item.value
                 }));
-                topLsSeriesRef.current.setData(topLsData);
+                topLsSeriesRef.current.setData(aligned.series);
             } else {
                 topLsSeriesRef.current.setData([]);
             }
         }
         if (lsurSeriesRef.current) {
             if (showRetailRatio && indicators?.lsur_history && indicators.lsur_history.length > 0) {
-                const lsurData = alignData(indicators.lsur_history, item => ({
+                const aligned = alignSeriesWithMap(priceTimes, indicators.lsur_history, item => ({
                     time: item.time as Time,
                     value: item.value
                 }));
-                lsurSeriesRef.current.setData(lsurData);
+                lsurSeriesRef.current.setData(aligned.series);
             } else {
                 lsurSeriesRef.current.setData([]);
             }
         }
+    }, [showWhaleRatio, showRetailRatio, data?.price, indicators?.top_ls_history, indicators?.lsur_history]);
 
-        // Update Funding
-        let fundingData: any[] = [];
-        if (fundingSeriesRef.current && data.funding) {
-            const validFunding = data.funding.filter(
-                (item: any) => item && item.value !== null && item.value !== undefined
-            );
-            fundingData = alignData(validFunding, item => {
-                const color = item.value >= 0 ? '#10b981' : '#ef4444';
-                return {
-                    time: item.time as Time,
-                    value: item.value,
-                    color: color
-                };
-            });
-            fundingSeriesRef.current.setData(fundingData);
-        }
-
-        // Update Market Pulse
-        let pulseData: any[] = [];
-        if (pulseSeriesRef.current && (indicators as any)?.composite_score_history) {
-            pulseData = alignData((indicators as any).composite_score_history, item => {
-                let color = '#a8a29e'; // Gray neutral
-                if (item.value >= 80) color = '#ef4444'; // Red extreme bearish
-                else if (item.value <= 20) color = '#10b981'; // Green extreme bullish
-                return {
-                    time: item.time as Time,
-                    value: item.value,
-                    color: color
-                };
-            });
-            pulseSeriesRef.current.setData(pulseData);
-        }
-
-        // Update Regime Chart
-        let regimeData: any[] = [];
-        if (regimeSeriesRef.current && indicators?.market_regime_history) {
-            regimeData = alignData(indicators.market_regime_history, item => {
-                let color = '#f59e0b'; // Amber (Ranging)
-                
-                if (item.regime === 'trending') {
-                    if (item.direction === 'up') {
-                        color = '#10b981'; // Green
-                    } else if (item.direction === 'down') {
-                        color = '#ef4444'; // Red
-                    }
-                }
-                
-                return {
-                    time: item.time as Time,
-                    value: 1, // Constant height for all bars
-                    color: color,
-                    // Store original data for the legend
-                    regime: item.regime,
-                    direction: item.direction
-                };
-            });
-            regimeSeriesRef.current.setData(regimeData);
-        }
-
-        // SYNC LEGENDS AND CROSSHAIR Bidirectionally (O(1) Map Lookups)
-        const priceMap = new Map<number, any>();
-        (data.price || []).forEach(p => priceMap.set(p.time as number, p));
-
-        const rsiMap = new Map<number, any>();
-        rsiData.forEach(p => rsiMap.set(p.time as number, p));
-
-        const cvdMap = new Map<number, any>();
-        cvdData.forEach(p => cvdMap.set(p.time as number, p));
-
-        const oiMap = new Map<number, any>();
-        oiData.forEach(p => oiMap.set(p.time as number, p));
-
-        const topLsMap = new Map<number, any>();
-        (indicators?.top_ls_history || []).forEach(p => topLsMap.set(p.time, p));
-
-        const lsurMap = new Map<number, any>();
-        (indicators?.lsur_history || []).forEach(p => lsurMap.set(p.time, p));
-
-        const lsurZMap = new Map<number, any>();
-        (indicators?.lsur_z_history || []).forEach(p => lsurZMap.set(p.time, p));
-
-        const fundingMap = new Map<number, any>();
-        fundingData.forEach(p => fundingMap.set(p.time as number, p));
-
-        const pulseMap = new Map<number, any>();
-        pulseData.forEach(p => pulseMap.set(p.time as number, p));
-
-        const regimeMap = new Map<number, any>();
-        regimeData.forEach(p => regimeMap.set(p.time as number, p));
-
-        const markersMap = new Map<number, any>();
-        if (indicators?.lsur_markers) {
-            indicators.lsur_markers.forEach(m => markersMap.set(m.time, m));
-        }
-
-        const zoneMap = new Map<number, MacroCycleZonePoint>();
-        if (indicators?.macro_cycle_zones) {
-            indicators.macro_cycle_zones.forEach(z => zoneMap.set(z.time, z));
-        }
-
-        const chartsArray = [
-            { api: chartRef.current, series: mainSeriesRef.current, map: priceMap },
-            { api: rsiChartRef.current, series: rsiSeriesRef.current, map: rsiMap },
-            { api: cvdChartRef.current, series: cvdSeriesRef.current, map: cvdMap },
-            { api: oiChartRef.current, series: oiSeriesRef.current, map: oiMap },
-            { api: fundingChartRef.current, series: fundingSeriesRef.current, map: fundingMap },
-            { api: pulseChartRef.current, series: pulseSeriesRef.current, map: pulseMap },
-            { api: regimeChartRef.current, series: regimeSeriesRef.current, map: regimeMap }
-        ];
-
-        const syncCrosshairHandler = (sourceChartApi: IChartApi, param: any) => {
-            // Handle Marker Tooltip (show when hovering over a marker time)
-            if (param.time && param.point && markersMap.size > 0 && sourceChartApi === chartRef.current) {
-                const marker = markersMap.get(param.time as number);
-                if (marker && marker.text) {
-                    setHoveredMarker({
-                        x: param.point.x,
-                        y: param.point.y,
-                        text: marker.text,
-                        color: marker.color
-                    });
-                } else {
-                    setHoveredMarker(null);
-                }
-            } else if (!param.time) {
-                setHoveredMarker(null);
-            }
-
-            if (!param.time) {
-                // Clear crosshairs and legends
-                chartsArray.forEach(c => {
-                    if (c.api && c.api !== sourceChartApi) {
-                        c.api.clearCrosshairPosition();
-                    }
-                });
-                setMayerLegendValue(null);
-                setCycleZoneLegend(null);
-                setRsiLegendValue(null);
-                setCvdLegendValue(null);
-                setOiLegendValue(null);
-                setTopLsLegendValue(null);
-                setLsurLegendValue(null);
-                setLsurZLegendValue(null);
-                setFundingLegendValue(null);
-                setPulseLegendValue(null);
-                setRegimeLegendValue(null);
-                return;
-            }
-
-            // Update Positioning Overlay & Macro Zone Legends on hover (O(1) Map lookups)
-            const tHover = param.time as number;
-            const zonePt = zoneMap.get(tHover);
-            setMayerLegendValue(typeof zonePt?.mayer === 'number' ? zonePt.mayer : null);
-            setCycleZoneLegend(zonePt?.zone && zonePt.zone !== 'neutral' ? zonePt.zone : null);
-            const topLsPt = topLsMap.get(tHover);
-            const lsurPt = lsurMap.get(tHover);
-            const lsurZPt = lsurZMap.get(tHover);
-            setTopLsLegendValue(typeof topLsPt?.value === 'number' ? topLsPt.value : null);
-            setLsurLegendValue(typeof lsurPt?.value === 'number' ? lsurPt.value : null);
-            setLsurZLegendValue(typeof lsurZPt?.value === 'number' ? lsurZPt.value : null);
-
-            // Sync other charts and legends
-            chartsArray.forEach(c => {
-                if (!c.api || !c.series) return;
-
-                const pointData = c.map.get(param.time as number);
-
-                // Update Legend state based on chart type
-                if (c.api === rsiChartRef.current) setRsiLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
-                if (c.api === cvdChartRef.current) setCvdLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
-                if (c.api === oiChartRef.current) setOiLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
-                if (c.api === fundingChartRef.current) setFundingLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
-                if (c.api === pulseChartRef.current) setPulseLegendValue(typeof pointData?.value === 'number' ? pointData.value : null);
-                if (c.api === regimeChartRef.current) setRegimeLegendValue(pointData?.regime ? { regime: pointData.regime, direction: pointData.direction } : null);
-
-                // Sync Crosshair Line
-                if (c.api !== sourceChartApi) {
-                    if (pointData) {
-                        // For Candlestick (price) determine value from close
-                        let crosshairValue = pointData.value;
-                        if (crosshairValue === undefined && pointData.close !== undefined) {
-                            crosshairValue = pointData.close;
-                        }
-                        if (crosshairValue !== undefined && !isNaN(crosshairValue)) {
-                            c.api.setCrosshairPosition(crosshairValue, param.time, c.series as any);
-                        }
-                    }
-                }
-            });
-        };
-
-        // Attach to all
-        const unsubscribeHandlers: (() => void)[] = [];
-        chartsArray.forEach(c => {
-            if (c.api) {
-                const handler = (param: any) => syncCrosshairHandler(c.api!, param);
-                c.api.subscribeCrosshairMove(handler);
-                unsubscribeHandlers.push(() => {
-                    // Type safely check before unsubscribing
-                    if (c.api) c.api.unsubscribeCrosshairMove(handler);
-                });
-            }
-        });
-
-        // Draw Grid Lines (Only on Price Chart)
+    // 2F. DECOUPLED OVERLAYS: Grid Lines on Price Chart
+    useEffect(() => {
         const series = mainSeriesRef.current;
-        if (series) {
-            gridLinesRef.current.forEach(l => series.removePriceLine(l));
-            gridLinesRef.current = [];
+        if (!series) return;
+        gridLinesRef.current.forEach(l => series.removePriceLine(l));
+        gridLinesRef.current = [];
 
-            gridLines.filter(p => !isNaN(p) && p > 0).forEach((price) => {
-                const line = series.createPriceLine({
-                    price: price,
-                    color: '#eab308',
-                    lineWidth: 1,
-                    lineStyle: 3,
-                    axisLabelVisible: false
-                });
-                gridLinesRef.current.push(line);
+        gridLines.filter(p => !isNaN(p) && p > 0).forEach((price) => {
+            const line = series.createPriceLine({
+                price: price,
+                color: '#eab308',
+                lineWidth: 1,
+                lineStyle: 3,
+                axisLabelVisible: false
             });
-        }
-
-        // Cleanup event listeners
-        return () => {
-            unsubscribeHandlers.forEach(unsub => unsub());
-        };
-
-    }, [data, indicators, gridLines, showDonchian, showPoc, showCycleZones, showWhaleRatio, showRetailRatio, timeframe, strategyMode]);
+            gridLinesRef.current.push(line);
+        });
+    }, [gridLines]);
 
     return (
         <div className="w-full flex flex-col gap-1 bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden shadow-lg p-1">
