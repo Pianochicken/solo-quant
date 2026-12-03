@@ -78,7 +78,7 @@ Dual event-driven notification pipelines embedded within the FastAPI container (
 
 ### 2.3 Frontend Terminal Architecture (Crypto Macro & Signal Terminal)
 The frontend (`web/`) is streamlined into a dual-mode decision cockpit for market intelligence:
-- **Main Terminal (`web/app/page.tsx`, `web/lib/api.ts`)**: Defaults to `strategyMode = 'legacy_v8'` + `'4h'` K-lines on load (`1000` bars, 15s poll) with a header segmented switcher (`⚡ v8 短波段` ↔ `🌊 大週期 (1D)`) that seamlessly switches to `macro_cycle` (`1d`, `limit=1800`, 60s poll) and restores the prior short-term timeframe when toggling back. Employs `AbortController`, `inFlight` deduplication, and `document.hidden` / `visibilitychange` throttling on both overview (60s) and market data (15s/60s) polling (pausing wasted background fetches and catching up immediately upon tab focus), plus targeted O(N) `shiftMarketDataTimes()` / `shiftMarketOverviewTimes()` / `shiftSignalBacktestTimes()` in `web/lib/api.ts`.
+- **Main Terminal (`web/app/page.tsx`, `web/app/layout.tsx`, `web/lib/api.ts`)**: Defaults to `strategyMode = 'legacy_v8'` + `'4h'` K-lines on load (`1000` bars, 15s poll) with a header segmented switcher (`⚡ v8 短波段` ↔ `🌊 大週期 (1D)`) that seamlessly switches to `macro_cycle` (`1d`, `limit=1800`, 60s poll) and restores the prior short-term timeframe when toggling back. Uses static Solo-Quant tab metadata from `layout.tsx`, flags stale/error polling states (`> 90s` v8 / `> 180s` macro_cycle) with one-click in-place retry, and employs `AbortController`, `inFlight` deduplication, `document.hidden` / `visibilitychange` throttling, plus targeted O(N) `shiftMarketDataTimes()` / `shiftMarketOverviewTimes()` / `shiftSignalBacktestTimes()`. Legacy Grid Bot frontend components (`CandleChart`, `FundingChart`, `GridPanel`, `HistoryPanel`, `SyncedChart`, `TradePanel`) and starter SVGs have been removed.
 - **Recent Signals Radar**: Right-column card displaying the latest 10 signals/cycle events from `lsur_markers` with mode-aware dates (`MM/DD HH:mm` for v8, `YYYY/MM/DD` for Macro Cycle), rich badges (`🐻 熊市大底`, `💎 回調大底`, `🚀 主升浪啟動`, `🔥 過熱逃頂`, `🛡️ 轉熊防線`, `⚠️ 結構止損`, plus v8 `🚀 BREAKOUT`, `⚡ STRUCTURE`, `🟢 BUY / 🔴 SELL`), asset-precision trigger prices, and indicator details.
 - **Macro Cycle Visuals (`AdvancedChart.tsx` & `SentimentPanel.tsx` & `NotificationSettingsModal.tsx`)**: In `macro_cycle` mode, `AdvancedChart.tsx` overlays `EMA20` (`#22d3ee`), translucent background risk bands (`✓ 左側警戒帶` on isolated hidden `cycle-zones` scale so candlestick pricing and 7-chart crosshair sync stay undistorted), enlarged arrows with short labels, and hover Mayer/zone readouts; `SentimentPanel.tsx` surfaces the top **`🌊 宏觀大週期位階 (Macro Cycle v1.6)`** status card (live position PnL/MFE/Base Stop, Mayer vs threshold, 180d DD, EMA alignment) plus auxiliary derivative context; `NotificationSettingsModal.tsx` exposes the daily 1D Macro Cycle push toggle.
 - **Five-Coin Macro & Quadrant Strip (`web/app/page.tsx` & `/api/market_overview`)**: Top horizontal radar bar rendering 5 micro-cards (BTC, ETH, SOL, HYPE, CC) displaying 24h price change %, 4h RSI, relative strength vs BTC (`rs_vs_btc`), 24h coin-denominated open interest change % (`oi_coin_change_24h_pct`), 4-quadrant state badges (`🔥 強勢加倉` / `🩸 弱勢加倉` / `⚡ 強勢減倉` / `🧊 弱勢減倉` / `⚪ 中性盤整`), 4H regime, and latest signal. Built with semantic `<div role="button" tabIndex={0}>` avoiding HTML5 nested button violations with inner `InfoTooltip` instances. Equipped with rich, non-intrusive `InfoTooltip` explainers on every metric (24h Price Change, Quadrant triggers, RS vs BTC, 24h Coin OI %, 4H Regime, and Latest Signal with elapsed hours).
@@ -123,7 +123,7 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 9. **Short-Lived Database Sessions (Zero Connection Leaks)**:
    - *Rule*: Never hold a SQLAlchemy `SessionLocal()` across external network calls (CCXT / REST) or child thread pools. Follow the 3-step lifecycle: 1. Check cache gap in short session -> 2. Network I/O outside DB -> 3. Upsert batch in short session -> 4. Read final series in short session -> 5. Process in memory.
 10. **Telegram Push Resiliency & Graceful Degradation**:
-    - *Rule*: Protect matplotlib with thread locks (`_chart_lock`), dispatch via `asyncio.to_thread`, tag chart filenames with timeframe (`{symbol}_{tf}_168h.png`), and always fallback to plain-text messages if rendering or photo delivery fails. Only mark signals as notified (`notified_set.add`) upon verified successful dispatch.
+    - *Rule*: Protect matplotlib with thread locks (`_chart_lock`), dispatch via `asyncio.to_thread`, tag chart filenames with timeframe (`{symbol}_{tf}_168h.png`), cap `sendPhoto` captions at `1024` chars HTML-safely via `_truncate_telegram_html()` (splitting overlong alerts into photo header + full `sendMessage`), retry transient `429`/`5xx`/transport failures with backoff (never retrying `400`), and always fallback to plain-text messages if rendering or photo delivery fails. Only mark signals as notified (`notified_set.add`) upon verified successful dispatch.
 11. **Dual-Mode Contracts, AST Parity & Timestamp Shifting (`api/main.py`, `web/lib/api.ts`)**:
     - *Rule*: Keep `strategy_mode="legacy_v8"` and `lsur_source="lsur"` as backward-compatible defaults on `SignalBacktestParams`, `get_market_data()`, and `_get_market_data_impl()`. Maintain **exactly one** `get_market_data(...)` call inside `run_signal_backtest()` passing `lsur_source=params.lsur_source` (guarded by `test_api_main_lsur_source_default_ast`), initialize `macro_cycle_state`, `macro_cycle_zones`, and `ema_20` before the `if price_data:` branch for empty-price JSON safety (`allow_nan=False`), and note that frontend targeted time shifters (`shiftMarketDataTimes`, `shiftSignalBacktestTimes`) mirror `shiftTimes()` semantics by only shifting fields named `time` (`active_position.entry_time` requires explicit `getTimezoneOffsetSec()` before UTC formatting; update targeted shifters if adding new top-level `time` arrays to API payloads).
 12. **Fetcher History Limit Guards, Sync TTLs & Next.js Container Rebuilds**:
@@ -135,8 +135,8 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 ## 4. Current Development Focus (The "Next")
 ### Goal: Dual-Mode Monitoring & Next Quantitative Iteration (All 4 Performance Layers Completed ✅)
 
-**Context**: Solo-Quant is at **v0.8.4** (**Dual-Mode Terminal + Full 4-Layer Performance Optimization**):
-- **Performance Optimization (Phase G, Layers 1–4 Complete)**: Tiered fetcher caching & exhaustion guards (`v0.8.1`), SQL aggregates & column projections + HTTP GZip (`v0.8.2`), zero-`iterrows`/zero-`inplace` Python/Pandas vectorization + regime dedup (`v0.8.3`), and frontend visibility throttling, targeted O(N) `shiftTimes`, persistent crosshair subscriptions, signature guard, & decoupled chart overlays (`v0.8.4`) are live (`126 passed` backend tests, `0` warnings inside `api/`, `next build` clean). Warm API HTTP latency dropped to **`125–224 ms`** with **81.9%–84.5%** GZip wire reduction.
+**Context**: Solo-Quant is at **v0.8.5** (**Dual-Mode Terminal + Full 4-Layer Performance Optimization + Polish & Telegram Resilience**):
+- **Performance & Polish Complete**: All 4 performance layers (`v0.8.1`–`v0.8.4`) plus Stage 1 polish (`v0.8.5`: HTML-safe 1,024-char Telegram caption guard & retry backoff, static Solo-Quant title metadata, stale-data alert badge + retry, and removal of 6 dead frontend Grid components + starter SVGs) are verified live (`130 passed` backend tests, `0` warnings inside `api/`, `next build` clean).
 - Backtest engine look-ahead bias eliminated; MFE/MAE, slippage, and `FundingRate` PnL integrated across both v8 and Macro Cycle modes.
 - IndicatorEngine v8 pruned via Walk-Forward OOS (`is_hype` hacks deleted, `lsur` retained) alongside self-contained pure-price `Cycle_P_v16_1d` (`4/5 PASS` / `VALIDATED_PRICE_CYCLE`).
 - Dual Telegram scanners active (15-min `1h/4h` v8 + daily `00:05 UTC` `1d` Macro Cycle, both strictly closed-candle confirmed).
@@ -150,11 +150,12 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 - Phase E: Empirical Risk Profile Calibration & Red-Team Audit / OOS Pruning (`v0.7.0`)
 - Phase F: Macro Cycle Research (`Phase 1 -> 1.5 -> 1.6 Cycle_P_v16_1d`) & Dual-Mode Production Integration (`v0.8.0`)
 - Phase G (All 4/4 Layers ✅): Fetcher Caching/Dedup (`v0.8.1`) -> SQL Aggregate/Projection & GZip (`v0.8.2`) -> Pandas Vectorization & Regime Dedup (`v0.8.3`) -> Frontend Visibility Throttling & Chart Render Optimization (`v0.8.4`)
+- Phase H (Stage 1/3 ✅): Telegram Notifier Resilience, Metadata Title, Stale-Data Indicator & Dead UI Cleanup (`v0.8.5`)
 
-### 4.2 Next Goals (Phase 6+)
-1. **Monitor Daily `00:05 UTC` Macro Cycle Alerts & Live Slippage**: Track closed 1D signals across BTC/ETH/SOL/HYPE/CC in production and optionally connect dry-run/demo execution to compare realized slippage vs backtest assumptions (`5–15 bps`).
-2. **Orderbook Liquidity Imbalance (Layer 5)**: Periodic depth/orderbook snapshot ingestion into DB for institutional orderflow absorption scoring.
-3. **Portfolio-Level Multi-Asset Allocation**: Explore cross-asset equal-weight / volatility-targeted sizing on top of validated `Cycle_P_v16_1d` signals.
+### 4.2 Next Goals (Roadmap Stages 2–3 & Phase 6+)
+1. **Stage 2/3 — Notification Persistence & Live Signal Ledger**: Persist notification config & sent-signal dedup keys in PostgreSQL (`notification_settings`, `notified_signals`) so restarts never reset toggles or resend alerts, and track forward-test paper PnL on dispatched signals.
+2. **Stage 3/3 — Cloud Security & Infra Hardening**: Move DB credentials & API protection (`X-API-Key` / restricted CORS origins / `127.0.0.1:5432`) into env config, add `fastapi`/`nextjs` healthchecks, Next.js `output: 'standalone'`, and automated `pg_dump` backups.
+3. **Portfolio-Level 5-Asset Backtest & Orderbook Snapshots (Optional Research)**: Cross-asset equal-weight / volatility-targeted simulation on `Cycle_P_v16_1d` and periodic depth snapshot ingestion.
 
 ---
 
@@ -163,10 +164,11 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 
 「請扮演一位資深的全端工程師及加密貨幣分析師。請先閱讀 `SKILL.md` 與 `AI_HANDOFF.md` 以了解專案架構、核心理念與避坑規則。
 
-目前系統位於 **Solo-Quant v0.8.4**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6，以及全套 4 層零功能改動效能優化 **Layer 1–4**；後端 `126 passed`，前端 `next build` 通過）。
+目前系統位於 **Solo-Quant v0.8.5**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6、四層效能優化、Telegram 斷線重試／1024 字元保護、以及前端標題／斷線提醒與舊元件清理；後端 `130 passed`，前端 `next build` 通過）。
 
-**任務：雙模式實盤追蹤與下一階段演化 (Phase 6+)**
-1. 監控 Telegram 每日 `00:05 UTC`（`08:05 UTC+8`）`macro_cycle (1d)` 收盤訊號與既有 `1h/4h` v8 推播品質，視需求規劃多幣種投資組合倉位配置或 Orderbook 深度入庫。
-2. 遵循開發鐵則：零未來函數、嚴守 `strategy_mode="legacy_v8"`、`lsur_source="lsur"` 與 `allow_live_btc_cache=False` 隔離、確保前後端 API 型別與時間偏移同步，修改 `web/` 後務必重建 `nextjs` 容器。」
+**任務：依序推進系統可靠度與部署加固（Stage 2 -> Stage 3）**
+1. **Stage 2/3**：將通知設定與已推播去重紀錄持久化至 PostgreSQL，並建立實盤訊號前向績效帳本（Forward-Test Ledger）。
+2. **Stage 3/3**：進行上雲部署與安全加固（敏感寫入端點 API Key／收斂 CORS、`.env` 與本機限連 `5432`、`pg_dump` 每日備份與 Next.js `standalone` 映像檔）。
+3. 遵循開發鐵則：零未來函數、嚴守 `strategy_mode="legacy_v8"`、`lsur_source="lsur"` 與 `allow_live_btc_cache=False` 隔離，修改 `web/` 後務必重建 `nextjs` 容器。」
 
 

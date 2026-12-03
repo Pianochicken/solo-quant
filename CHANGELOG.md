@@ -3,6 +3,18 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-03] v0.8.5 - Frontend Polish, Dead Component Cleanup & Telegram Notifier Resilience
+- **Telegram Notifier Hardening (`api/core/notifier.py`)**:
+  - Added `_truncate_telegram_html()` enforcing Telegram's `1,024`-char `sendPhoto` caption and `4,096`-char message hard limits while cleanly closing open HTML tags (`b`, `strong`, `i`, `em`, `u`, `s`, `code`, `pre`, `a`) and stripping partial trailing tags/entities.
+  - Added retry backoff (`max_retries=2`, honoring `429 retry_after`, `5xx`, and network transport exceptions while failing fast on permanent `4xx`) in `send_telegram_message()`, reading photo bytes once before retries.
+  - Updated `send_signal_with_chart()` so signals exceeding `1,024` chars dispatch the chart with a clean summary header caption followed by the complete uncut `sendMessage` body.
+- **Frontend Title, Freshness Indicator & Dead Code Removal (`web/app/layout.tsx`, `web/app/page.tsx`, `web/components/`, `web/public/`)**:
+  - Updated default metadata title/description (`Solo-Quant | Crypto Macro & Signal Terminal`, `lang="zh-Hant"`) in `web/app/layout.tsx` and added header stale-data / error alert pill with one-click in-place retry (`fetchNowRef`).
+  - Deleted 6 unreferenced legacy Grid Bot components (`CandleChart.tsx`, `FundingChart.tsx`, `GridPanel.tsx`, `HistoryPanel.tsx`, `SyncedChart.tsx`, `TradePanel.tsx`) and 5 unused starter SVGs (`file.svg`, `globe.svg`, `next.svg`, `vercel.svg`, `window.svg`).
+- **Verification**:
+  - Added `api/tests/test_notifier_resilience.py` (4 tests); `pytest api/tests/ -v` (`solo-quant-api`): **`130 passed, 0 failed, 0 skipped`** (`27.61s`).
+  - `cd web && ./node_modules/.bin/tsc --noEmit && npm run build`: exited `0` (`3.2s`); restarted `solo-quant-api` & rebuilt `solo-quant-web`; live HTTP `200` verified on `/` (`lang="zh-Hant"` & `"Solo-Quant"` title), `/backtest`, and API `/`.
+
 ## [2026-12-03] v0.8.4 - Performance Optimization Layer 4 (Frontend Visibility Polling Throttling, Targeted `shiftTimes` & `AdvancedChart` Render Optimization)
 - **Targeted O(N) Time Shifters & Abortable Overview Polling (`web/lib/api.ts`, `web/app/page.tsx`)**:
   - Added `shiftMarketDataTimes()`, `shiftMarketOverviewTimes()`, and `shiftSignalBacktestTimes()` to shift exact timestamped arrays/objects in a single linear pass instead of recursive full-object traversal (`shiftTimes()` retained for backward compatibility), plus optional `AbortSignal` on `getMarketOverview()`.

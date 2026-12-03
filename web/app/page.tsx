@@ -241,6 +241,8 @@ export default function Dashboard() {
 
   // Track if this is the initial load for the current timeframe
   const isFirstLoad = useRef(true);
+  const fetchNowRef = useRef<(() => void) | null>(null);
+  const [isDataStale, setIsDataStale] = useState(false);
 
   // Clear old data when timeframe, config, or strategyMode changes
   useEffect(() => {
@@ -304,6 +306,7 @@ export default function Dashboard() {
       }
     };
 
+    fetchNowRef.current = fetchData;
     fetchData();
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) {
@@ -317,6 +320,7 @@ export default function Dashboard() {
     }
     return () => {
       isMounted = false;
+      fetchNowRef.current = null;
       controller.abort();
       clearInterval(interval);
       if (typeof document !== 'undefined') {
@@ -373,6 +377,19 @@ export default function Dashboard() {
 
   // Derived State
   const currentPrice = data?.data?.price?.length ? data.data.price[data.data.price.length - 1].close : 0;
+
+  // Monitor data freshness & flag stale connection
+  useEffect(() => {
+    setIsDataStale(false);
+    if (!lastUpdated) return;
+    const staleThresholdMs = strategyMode === 'macro_cycle' ? 180_000 : 90_000;
+    const checkStale = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setIsDataStale(Date.now() - lastUpdated.getTime() > staleThresholdMs);
+    };
+    const timer = setInterval(checkStale, 30_000);
+    return () => clearInterval(timer);
+  }, [lastUpdated, strategyMode]);
 
   return (
     <main className="min-h-screen bg-black text-zinc-100 p-6 font-sans">
@@ -505,6 +522,18 @@ export default function Dashboard() {
                 <Clock className="w-3 h-3" />
                 {lastUpdated.toLocaleTimeString()}
               </span>
+            )}
+
+            {(isDataStale || error) && (
+              <button
+                type="button"
+                onClick={() => fetchNowRef.current?.()}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-300 hover:bg-amber-900/50 transition-colors text-xs font-medium"
+                title={error || '資料更新間隔已超過預期，點擊立即重試'}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>{error ? '連線異常・重試' : '資料延遲・重試'}</span>
+              </button>
             )}
           </div>
         </div>

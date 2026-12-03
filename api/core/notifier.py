@@ -37,6 +37,48 @@ def get_timezone_label(offset: float) -> str:
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TELEGRAM_API_BASE = "https://api.telegram.org"
+TELEGRAM_CAPTION_MAX_LEN = 1024
+TELEGRAM_MESSAGE_MAX_LEN = 4096
+
+_HTML_TAG_RE = re.compile(r"<(/?)([a-zA-Z0-9]+)(?:\s[^>]*)?>")
+_SUPPORTED_CLOSE_TAGS = {"b", "strong", "i", "em", "u", "s", "code", "pre", "a"}
+
+
+def _truncate_telegram_html(text: str, max_len: int) -> str:
+    """Truncate HTML text safely to *max_len* characters without leaving broken tags."""
+    if not text or len(text) <= max_len:
+        return text
+    if max_len <= 1:
+        return "…"[:max_len]
+
+    ellipsis = "…"
+    limit = max(0, max_len - len(ellipsis))
+    for _ in range(12):
+        body = text[:limit]
+        # Avoid cutting inside an incomplete HTML tag or entity
+        body = re.sub(r"<[^>]*$", "", body)
+        body = re.sub(r"&[a-zA-Z0-9#]{1,8}$", "", body)
+
+        open_tags: list[str] = []
+        for is_close, tag_name in _HTML_TAG_RE.findall(body):
+            tag = tag_name.lower()
+            if tag not in _SUPPORTED_CLOSE_TAGS:
+                continue
+            if not is_close:
+                open_tags.append(tag)
+            elif open_tags and tag in open_tags:
+                idx = len(open_tags) - 1 - open_tags[::-1].index(tag)
+                del open_tags[idx]
+
+        closing = "".join(f"</{tag}>" for tag in reversed(open_tags))
+        candidate = f"{body}{ellipsis}{closing}"
+        if len(candidate) <= max_len:
+            return candidate
+        overage = len(candidate) - max_len
+        limit = max(0, len(body) - overage)
+
+    return text[: max(0, max_len - 1)] + ellipsis
+
 
 # ---------------------------------------------------------------------------
 # Telegram sending utilities
@@ -47,12 +89,14 @@ async def send_telegram_message(
     *,
     photo_path: str | None = None,
     caption: str | None = None,
+    max_retries: int = 2,
+    retry_base_delay: float = 1.0,
 ) -> bool:
-    """Send a Telegram message.
+    """Send a Telegram message with HTML length protection and transient retry backoff.
 
     If *photo_path* is supplied the image is sent via ``sendPhoto`` and the
-    *caption* (or *text* as fallback) is attached. Otherwise a plain text message
-    is sent using ``sendMessage``.
+    *caption* (or *text* as fallback, capped at 1024 chars) is attached.
+    Otherwise a plain text message is sent using ``sendMessage`` (capped at 4096 chars).
     """
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         logger.warning(
@@ -60,33 +104,69 @@ async def send_telegram_message(
         )
         return False
 
+    photo_bytes: bytes | None = None
+    photo_filename = "chart.png"
     if photo_path:
-        url = f"{TELEGRAM_API_BASE}/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
-        data = {"chat_id": TELEGRAM_CHAT_ID, "caption": caption or text, "parse_mode": parse_mode}
+        p = Path(photo_path)
+        photo_filename = p.name
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                with open(photo_path, "rb") as f:
-                    files = {"photo": f}
-                    response = await client.post(url, data=data, files=files)
-        except Exception as exc:  # pragma: no cover
-            logger.error(f"Telegram photo send error: {exc}")
-            return False
-    else:
-        url = f"{TELEGRAM_API_BASE}/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-        payload = {"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": parse_mode}
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.post(url, json=payload)
-        except Exception as exc:  # pragma: no cover
-            logger.error(f"Telegram send error: {exc}")
+            photo_bytes = p.read_bytes()
+        except Exception as exc:
+            logger.error(f"Telegram photo read error ({photo_path}): {exc}")
             return False
 
-    if response.status_code == 200:
-        logger.info("Telegram notification sent successfully.")
-        return True
-    else:
-        logger.error(f"Telegram API error {response.status_code}: {response.text}")
-        return False
+    safe_caption = _truncate_telegram_html(caption if caption is not None else text, TELEGRAM_CAPTION_MAX_LEN)
+    safe_text = _truncate_telegram_html(text, TELEGRAM_MESSAGE_MAX_LEN)
+
+    for attempt in range(max_retries + 1):
+        try:
+            if photo_bytes is not None:
+                url = f"{TELEGRAM_API_BASE}/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
+                data = {"chat_id": TELEGRAM_CHAT_ID, "caption": safe_caption, "parse_mode": parse_mode}
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    files = {"photo": (photo_filename, photo_bytes, "image/png")}
+                    response = await client.post(url, data=data, files=files)
+            else:
+                url = f"{TELEGRAM_API_BASE}/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+                payload = {"chat_id": TELEGRAM_CHAT_ID, "text": safe_text, "parse_mode": parse_mode}
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    response = await client.post(url, json=payload)
+
+            if response.status_code == 200:
+                logger.info("Telegram notification sent successfully.")
+                return True
+
+            is_retryable = response.status_code == 429 or response.status_code >= 500
+            if not is_retryable or attempt >= max_retries:
+                logger.error(f"Telegram API error {response.status_code}: {response.text}")
+                return False
+
+            delay = retry_base_delay * (2 ** attempt)
+            if response.status_code == 429:
+                try:
+                    retry_after = float((response.json() or {}).get("parameters", {}).get("retry_after", delay))
+                    delay = min(retry_after, 10.0)
+                except Exception:
+                    pass
+            logger.warning(
+                f"Telegram API transient error {response.status_code}; retrying in {delay:.2f}s "
+                f"(attempt {attempt + 1}/{max_retries})"
+            )
+            if delay > 0:
+                await asyncio.sleep(delay)
+        except Exception as exc:  # pragma: no cover
+            if attempt >= max_retries:
+                logger.error(f"Telegram send error after {max_retries + 1} attempts: {exc}")
+                return False
+            delay = retry_base_delay * (2 ** attempt)
+            logger.warning(
+                f"Telegram transport error ({exc}); retrying in {delay:.2f}s "
+                f"(attempt {attempt + 1}/{max_retries})"
+            )
+            if delay > 0:
+                await asyncio.sleep(delay)
+
+    return False
 
 # ---------------------------------------------------------------------------
 # Helper to generate a 168‑hour candlestick chart with buy/sell arrows and send it
@@ -144,22 +224,36 @@ async def send_signal_with_chart(
         with _chart_lock:
             generate_candlestick_chart(symbol, df, signals, str(output_path), timeframe=timeframe, tz_label=tz_label)
 
+    full_text = caption or text
+    overlong_caption = len(full_text) > TELEGRAM_CAPTION_MAX_LEN
+    if overlong_caption:
+        first_line = next((line.strip() for line in full_text.splitlines() if line.strip()), symbol)
+        photo_caption = _truncate_telegram_html(
+            f"{first_line}\n<i>（完整訊號內容見下方訊息）</i>",
+            TELEGRAM_CAPTION_MAX_LEN,
+        )
+    else:
+        photo_caption = full_text
+
     photo_sent = False
     try:
         await asyncio.to_thread(_render_chart)
         photo_sent = await send_telegram_message(
             text="",
             photo_path=str(output_path),
-            caption=caption or text,
+            caption=photo_caption,
         )
     except Exception as chart_err:
         logger.error(f"Chart generation or photo delivery failed for {symbol} ({timeframe}): {chart_err}")
         photo_sent = False
 
+    if overlong_caption:
+        return await send_telegram_message(text=full_text)
+
     # Fallback to plain-text notification if chart generation or photo delivery fails
     if not photo_sent:
         logger.warning(f"Falling back to plain-text Telegram alert for {symbol} ({timeframe})")
-        return await send_telegram_message(text=caption or text)
+        return await send_telegram_message(text=full_text)
 
     return True
 
