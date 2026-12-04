@@ -167,6 +167,7 @@ export default function Dashboard() {
   // State for Settings Modal
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isNotificationSettingsOpen, setIsNotificationSettingsOpen] = useState(false);
+  const [notificationModalTab, setNotificationModalTab] = useState<'settings' | 'ledger'>('settings');
   const [signalConfig, setSignalConfig] = useState<SignalConfig>({
     rangingThreshold: 3,
     trendingThreshold: 3,
@@ -459,9 +460,12 @@ export default function Dashboard() {
           <div className="flex items-center gap-2">
             {/* Notification Settings Button */}
             <button
-              onClick={() => setIsNotificationSettingsOpen(true)}
+              onClick={() => {
+                setNotificationModalTab('settings');
+                setIsNotificationSettingsOpen(true);
+              }}
               className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-blue-400 hover:border-blue-900/50 hover:bg-blue-950/20 transition-all font-medium text-sm"
-              title="通知設定"
+              title="通知設定與實盤帳本"
             >
               <Bell className="w-4 h-4" />
               <span className="hidden sm:inline">通知設定</span>
@@ -832,9 +836,21 @@ export default function Dashboard() {
                       {strategyMode === 'macro_cycle' ? '大週期進出場紀錄 (1D)' : 'Recent Signals (近期觸發訊號)'}
                     </h3>
                   </div>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400 border border-zinc-700/50">
-                    總計 {data?.indicators?.lsur_markers?.length ?? 0} 筆
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => {
+                        setNotificationModalTab('ledger');
+                        setIsNotificationSettingsOpen(true);
+                      }}
+                      className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-purple-950/60 hover:bg-purple-900/60 text-purple-300 border border-purple-700/50 transition-colors"
+                      title="查看 PostgreSQL 實盤推播帳本與前向績效"
+                    >
+                      實盤帳本
+                    </button>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400 border border-zinc-700/50">
+                      總計 {data?.indicators?.lsur_markers?.length ?? 0} 筆
+                    </span>
+                  </div>
                 </div>
 
                 {recentSignals.length === 0 ? (
@@ -898,6 +914,7 @@ export default function Dashboard() {
       <NotificationSettingsModal 
         isOpen={isNotificationSettingsOpen}
         onClose={() => setIsNotificationSettingsOpen(false)}
+        initialTab={notificationModalTab}
       />
     </main>
   );

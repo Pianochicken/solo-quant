@@ -3,6 +3,24 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-03] v0.8.6 - Notification Persistence & Live Signal Forward-Test Ledger (Stage 2/3)
+- **PostgreSQL Persistence Models & Causal Ledger Evaluator (`api/db/models.py`, `api/db/crud.py`)**:
+  - Added `NotificationSetting` (`notification_settings`, singleton row `id=1`) and `NotifiedSignal` (`notified_signals`, unique indexed `dedup_key`, `strategy_mode`, `symbol`, `timeframe`, `signal_time`, `sent_at`, `direction`, `signal_type`, `archetype`, `score`, `entry_price`, `base_stop`, `realized_pnl_pct`, `signal_text`, `is_prealert`, `correlation_warning`).
+  - Added dialect-neutral ORM persistence helpers (`get_notification_setting`, `upsert_notification_setting`, `is_signal_dedup_key_recorded`, `record_notified_signal`, `get_recent_notified_signals`, `get_notified_signals`, `get_market_ohlcv_since`) compatible with both PostgreSQL and SQLite.
+  - Added `evaluate_signal_ledger()` computing zero-look-ahead forward metrics strictly from candles opening after trigger candle close (`candle_ts >= signal_ts + tf_sec`): live mark-to-market (`mark_to_market_pct`), fixed-horizon returns (`pnl_24h_pct`, `pnl_72h_pct`, `pnl_7d_pct`, `pnl_30d_pct`), forward MFE/MAE (`7d` for v8 / `90d` for Macro Cycle), exit-event handling (`is_exit_event`, `status='exit_event'`, preserved `realized_pnl_pct`), and summary KPI win rates / averages.
+- **Scanner Hydration & Restart-Safe Deduplication (`api/core/signal_scanner.py`, `api/main.py`)**:
+  - Added `init_scanner_state_from_db()` wired into FastAPI `lifespan()` right after `Base.metadata.create_all` and `run_db_migrations()`, hydrating toggles, monitored symbols, 30-day v8 / Macro Cycle dedup keys, and recent 4h correlation state across container restarts.
+  - Guarded `scan_and_notify()` and `scan_macro_cycle_and_notify()` persistence via `should_persist = persist_to_db if persist_to_db is not None else (_db_persistence_enabled and market_data_fn is None)` using strictly short-lived DB sessions only after confirmed Telegram delivery (`sent_ok is True`).
+  - Updated `POST /notifications/config` with `persist=True` and added `GET /notifications/ledger` (supporting `strategy_mode`, `symbol`, `limit` filters and fresh `_market_overview_cache` mark-to-market pricing; `400` on invalid `strategy_mode`).
+- **Frontend Notification Center & Ledger UI (`web/lib/api.ts`, `web/components/NotificationSettingsModal.tsx`, `web/app/page.tsx`)**:
+  - Added `SignalLedgerItem` / `SignalLedgerSummary` / `SignalLedgerResponse` contracts and `getNotificationLedger()` in `web/lib/api.ts`.
+  - Upgraded `NotificationSettingsModal` into a 2-tab dialog (`推播設定` & `實盤推播帳本`), exposing `PostgreSQL 已持久化` status badge, full v8 toggles (`enable_mtf_filter`, `enable_protection`, `allow_intraday_prealert`) + 1D Macro toggle, strategy/symbol filters, KPI cards, local-timezone forward-test ledger table, and a modern dark confirmation dialog replacing native `window.alert()` on `Send Test Notification`.
+  - Added a quick `實盤帳本` pill in the `Recent Signals` sidebar card opening directly into the ledger tab (`initialTab="ledger"`).
+- **Verification**:
+  - Added `api/tests/test_notification_persistence.py` (5 tests covering restart config persistence, v8 & Macro Cycle dedup/retry isolation, zero-look-ahead ledger math & exit events, and FastAPI endpoint contracts); `pytest api/tests/ -v` (`solo-quant-api`): **`135 passed, 0 failed, 0 skipped`** (`26.79s`, `0` warnings inside `api/`).
+  - `cd web && ./node_modules/.bin/tsc --noEmit && npm run build`: exited `0` (`3.1s`).
+  - Verified live containers (`solo-quant-db`, `solo-quant-api`, `solo-quant-web`): PostgreSQL `notification_settings` (`1 row`), `notified_signals` (`0 rows`), `GET /notifications/config` (`200`, `"persisted": true`), `GET /notifications/ledger` (`200`), and Next.js `/` + `/backtest` (`200`).
+
 ## [2026-12-03] v0.8.5 - Frontend Polish, Dead Component Cleanup & Telegram Notifier Resilience
 - **Telegram Notifier Hardening (`api/core/notifier.py`)**:
   - Added `_truncate_telegram_html()` enforcing Telegram's `1,024`-char `sendPhoto` caption and `4,096`-char message hard limits while cleanly closing open HTML tags (`b`, `strong`, `i`, `em`, `u`, `s`, `code`, `pre`, `a`) and stripping partial trailing tags/entities.

@@ -542,7 +542,7 @@ export async function runSignalBacktest(params: SignalBacktestParams): Promise<S
     return data;
 }
 
-// --- Notification Config API ---
+// --- Notification Config & Live Signal Ledger API ---
 
 export interface NotificationConfig {
     enabled: boolean;
@@ -553,6 +553,61 @@ export interface NotificationConfig {
     enable_protection?: boolean;
     allow_intraday_prealert?: boolean;
     enable_macro_cycle_alerts?: boolean;
+    persisted?: boolean;
+}
+
+export interface SignalLedgerItem {
+    id: number;
+    dedup_key: string;
+    strategy_mode: StrategyMode;
+    symbol: string;
+    timeframe: string;
+    signal_time: number;
+    sent_at: number;
+    direction: string;
+    signal_type: string;
+    archetype?: string | null;
+    score?: number | null;
+    entry_price: number;
+    current_price: number;
+    base_stop?: number | null;
+    realized_pnl_pct?: number | null;
+    signal_text?: string | null;
+    is_prealert: boolean;
+    correlation_warning: boolean;
+    is_exit_event: boolean;
+    status: 'open' | 'matured' | 'exit_event';
+    mark_to_market_pct?: number | null;
+    pnl_24h_pct?: number | null;
+    pnl_72h_pct?: number | null;
+    pnl_7d_pct?: number | null;
+    pnl_30d_pct?: number | null;
+    mfe_pct?: number | null;
+    mae_pct?: number | null;
+}
+
+export interface SignalLedgerSummary {
+    total_signals: number;
+    entry_signals: number;
+    prealert_signals: number;
+    exit_events: number;
+    count_24h: number;
+    win_rate_24h_pct?: number | null;
+    avg_return_24h_pct?: number | null;
+    count_72h: number;
+    win_rate_72h_pct?: number | null;
+    avg_return_72h_pct?: number | null;
+    count_7d: number;
+    win_rate_7d_pct?: number | null;
+    avg_return_7d_pct?: number | null;
+    avg_mfe_pct?: number | null;
+    avg_mae_pct?: number | null;
+    avg_mtm_pct?: number | null;
+}
+
+export interface SignalLedgerResponse {
+    summary: SignalLedgerSummary;
+    items: SignalLedgerItem[];
 }
 
 export async function getNotificationConfig(): Promise<NotificationConfig> {
@@ -571,9 +626,38 @@ export async function updateNotificationConfig(config: NotificationConfig): Prom
     return res.json();
 }
 
-export async function sendTestNotification(): Promise<void> {
+export async function getNotificationLedger(params?: {
+    strategy_mode?: string;
+    symbol?: string;
+    limit?: number;
+}): Promise<SignalLedgerResponse> {
+    const qs = new URLSearchParams();
+    if (params?.strategy_mode) qs.set('strategy_mode', params.strategy_mode);
+    if (params?.symbol) qs.set('symbol', params.symbol);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await fetch(`${API_BASE}/notifications/ledger${suffix}`);
+    if (!res.ok) throw new Error('Failed to fetch notification ledger');
+    return res.json();
+}
+
+export interface TestNotificationResponse {
+    status: 'success' | 'error';
+    message: string;
+}
+
+export async function sendTestNotification(): Promise<TestNotificationResponse> {
     const res = await fetch(`${API_BASE}/notifications/test`, {
         method: 'POST'
     });
     if (!res.ok) throw new Error('Failed to send test notification');
+    const data = await res.json();
+    return {
+        status: data?.status === 'success' ? 'success' : 'error',
+        message: typeof data?.message === 'string' && data.message.trim()
+            ? data.message
+            : (data?.status === 'success'
+                ? '已成功送出測試訊息至 Telegram。'
+                : '無法送出測試通知，請確認 TELEGRAM_BOT_TOKEN 與 TELEGRAM_CHAT_ID 設定。'),
+    };
 }

@@ -15,7 +15,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from api.core.fetcher import DataFetcher
-from api.db.database import engine, Base
+from api.db.database import engine, Base, SessionLocal
 from api.db import crud
 import api.db.models  # Import to register models with Base
 
@@ -35,14 +35,15 @@ _overview_lock = threading.Lock()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """FastAPI lifespan: start/stop the APScheduler for periodic signal scanning and market overview pre-warming."""
-    from api.core.signal_scanner import scan_and_notify, scan_macro_cycle_and_notify
+    from api.core.signal_scanner import scan_and_notify, scan_macro_cycle_and_notify, init_scanner_state_from_db
 
     # 1. Initialize DB tables with retry logic (up to 5 attempts)
     for attempt in range(1, 6):
         try:
             Base.metadata.create_all(bind=engine)
             crud.run_db_migrations(engine)
-            logger.info("Database tables and migrations verified successfully.")
+            init_scanner_state_from_db()
+            logger.info("Database tables, migrations, and scanner state verified successfully.")
             break
         except Exception as e:
             if attempt < 5:
@@ -186,7 +187,49 @@ def update_notif_config(body: NotificationConfigUpdate):
         enable_protection=body.enable_protection,
         allow_intraday_prealert=body.allow_intraday_prealert,
         enable_macro_cycle_alerts=body.enable_macro_cycle_alerts,
+        persist=True,
     )
+
+
+@app.get("/notifications/ledger")
+def get_notif_ledger(
+    strategy_mode: Optional[str] = None,
+    symbol: Optional[str] = None,
+    limit: int = 100,
+):
+    """Get persisted Telegram signal history with causal forward-test performance tracking."""
+    mode_norm = strategy_mode.strip() if strategy_mode else None
+    if mode_norm == "":
+        mode_norm = None
+    if mode_norm not in (None, "legacy_v8", "macro_cycle"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid strategy_mode '{strategy_mode}'. Expected 'legacy_v8' or 'macro_cycle'.",
+        )
+
+    sym_norm = symbol.strip().replace("-", "/") if symbol else None
+    if sym_norm == "":
+        sym_norm = None
+
+    live_prices: Dict[str, float] = {}
+    with _overview_lock:
+        cache_ts = float(_market_overview_cache.get("timestamp", 0.0) or 0.0)
+        cached_overview = list(_market_overview_cache.get("data", []) or [])
+    if cached_overview and (time.time() - cache_ts <= 300.0):
+        for item in cached_overview:
+            sym = item.get("symbol")
+            px = item.get("price")
+            if sym and px is not None:
+                live_prices[str(sym)] = float(px)
+
+    with SessionLocal() as db:
+        rows = crud.get_notified_signals(
+            db,
+            strategy_mode=mode_norm,
+            symbol=sym_norm,
+            limit=limit,
+        )
+        return crud.evaluate_signal_ledger(db, rows, live_prices=live_prices)
 
 
 @app.post("/notifications/test")
