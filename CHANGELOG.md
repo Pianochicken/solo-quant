@@ -3,6 +3,24 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-04] v0.8.7 - Cloud Security & Deployment Hardening (Stage 3/3)
+- **FastAPI Security, Origin Whitelist & Healthcheck (`api/main.py`)**:
+  - Replaced wildcard `"*"` CORS origin with environment-configurable `_parse_cors_origins()` (`CORS_ORIGINS`, defaulting to `http://localhost:3000,http://127.0.0.1:3000` and stripping wildcards).
+  - Added optional constant-time `verify_api_key` (`X-API-Key` vs `SOLO_QUANT_API_KEY` via `hmac.compare_digest`) protecting sensitive mutating/trigger endpoints (`POST /clear-cache`, `POST /notifications/config`, `POST /notifications/test`, `POST /notifications/scan-now`, `POST /notifications/scan-macro-now`) while staying zero-friction open in local dev when `SOLO_QUANT_API_KEY` is unset.
+  - Added lightweight `GET /health` endpoint verifying PostgreSQL connectivity (`SELECT 1` -> `200`, `503` on failure).
+- **Frontend Auth Header Support (`web/lib/api.ts`, `web/app/page.tsx`)**:
+  - Added `buildAuthHeaders()` (`X-API-Key` from optional `NEXT_PUBLIC_API_KEY`) and exported `clearCache()`, wiring protected `POST` requests across `updateNotificationConfig()`, `sendTestNotification()`, and `handleClearCache()`.
+- **Next.js Standalone Image & Docker Compose Hardening (`web/next.config.ts`, `web/Dockerfile`, `web/.dockerignore`, `docker-compose.yml`)**:
+  - Enabled `output: "standalone"` in `web/next.config.ts`, created `web/.dockerignore`, and updated `web/Dockerfile` to copy only standalone artifacts and run under non-root `nextjs` user (`solo-quant-nextjs` image size reduced from **`1.55GB` -> `209MB`**, **-86.5%**).
+  - Parameterized `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` / `POSTGRES_PORT` in `docker-compose.yml`, bound PostgreSQL port strictly to `127.0.0.1:${POSTGRES_PORT:-5432}:5432`, and added healthchecks for `fastapi` (`/health`) and `nextjs` (`http://127.0.0.1:3000/`) with `service_healthy` startup ordering.
+- **Env Template & Automated PostgreSQL Backup (`.env.example`, `scripts/backup_db.sh`, `.gitignore`)**:
+  - Added `.env.example` documenting all DB, CORS, API key, Telegram, frontend, and backup retention settings.
+  - Added executable `scripts/backup_db.sh` performing `pg_dump` -> `gzip` -> `gzip -t` integrity verification + retention pruning (`BACKUP_RETENTION_DAYS=14`), and added `backups/` to `.gitignore`.
+- **Verification**:
+  - Added `api/tests/test_security_and_health.py` (3 tests verifying `/health` 200/503, `X-API-Key` open/401/200 enforcement, and `_parse_cors_origins()` wildcard stripping); `pytest api/tests/ -v` (`solo-quant-api`): **`138 passed, 0 failed, 0 skipped`** (`25.15s`, `0` warnings inside `api/`).
+  - `cd web && ./node_modules/.bin/tsc --noEmit && npm run build`: exited `0` (`3.5s`).
+  - Full `docker compose up -d --build`: all 3 containers (`solo-quant-db`, `solo-quant-api`, `solo-quant-web`) reached `(healthy)` state, `GET http://127.0.0.1:8000/health` returned `200`, `http://127.0.0.1:3000/` and `/backtest` returned `200`, and `scripts/backup_db.sh` smoke test produced a verified compressed dump.
+
 ## [2026-12-03] v0.8.6 - Notification Persistence & Live Signal Forward-Test Ledger (Stage 2/3)
 - **PostgreSQL Persistence Models & Causal Ledger Evaluator (`api/db/models.py`, `api/db/crud.py`)**:
   - Added `NotificationSetting` (`notification_settings`, singleton row `id=1`) and `NotifiedSignal` (`notified_signals`, unique indexed `dedup_key`, `strategy_mode`, `symbol`, `timeframe`, `signal_time`, `sent_at`, `direction`, `signal_type`, `archetype`, `score`, `entry_price`, `base_stop`, `realized_pnl_pct`, `signal_text`, `is_prealert`, `correlation_warning`).

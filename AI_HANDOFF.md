@@ -75,7 +75,7 @@ Dual event-driven notification pipelines embedded within the FastAPI container (
 - **BTC Macro Scanning Sequence**: Scans BTC first so DB history is fresh before altcoins compute causal `btc_macro_history`.
 - **Resilient Message Dispatch & Thread Safety**: Chart generation is thread-safe (`_chart_lock = threading.Lock()`) and non-blocking (`asyncio.to_thread`). Output files include timeframe (`{symbol}_{timeframe}_168h.png`) to prevent 1h/4h/1d overwrite races. If chart rendering or photo upload fails, automatically degrades to plain-text notification, guaranteeing 100% alert delivery.
 - **Timezone Default**: Timezone defaults to `8.0` (UTC+8 / Asia/Taipei), configurable via `NEXT_PUBLIC_TIMEZONE_OFFSET`.
-- **Config & Ledger API**: `GET/POST /notifications/config` (`persisted: true`, `enable_macro_cycle_alerts`, `macro_cycle_schedule`, `enable_mtf_filter`, `enable_protection`, `allow_intraday_prealert`, `monitored_symbols`), `GET /notifications/ledger` (`strategy_mode`, `symbol`, `limit`), plus `POST /notifications/scan-now` and `POST /notifications/scan-macro-now`.
+- **Config, Security & Ledger API**: `GET /health` verifies DB connectivity (`200` / `503`); `CORS_ORIGINS` enforces a strict origin whitelist (wildcards stripped); sensitive writes/triggers (`POST /clear-cache`, `POST /notifications/config`, `POST /notifications/test`, `POST /notifications/scan-now`, `POST /notifications/scan-macro-now`) support optional constant-time `X-API-Key` enforcement via `SOLO_QUANT_API_KEY` (open locally when unset). Ledger & config endpoints: `GET/POST /notifications/config`, `GET /notifications/ledger` (`strategy_mode`, `symbol`, `limit`), plus `POST /notifications/scan-now` and `POST /notifications/scan-macro-now`.
 
 ### 2.3 Frontend Terminal Architecture (Crypto Macro & Signal Terminal)
 The frontend (`web/`) is streamlined into a dual-mode decision cockpit for market intelligence:
@@ -134,11 +134,13 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 ---
 
 ## 4. Current Development Focus (The "Next")
-### Goal: Cloud Security & Deployment Hardening (Stages 1–2 Completed ✅)
+### Goal: Quantitative Research & Optional Feature Expansion (All 3 Reliability & Security Stages Completed ✅)
 
-**Context**: Solo-Quant is at **v0.8.6** (**Dual-Mode Terminal + Full 4-Layer Performance + Polish + PostgreSQL Notification Persistence & Live Signal Ledger**):
-- **Persistence & Ledger Complete**: Stage 2 (`v0.8.6`) adds `notification_settings` & `notified_signals` PostgreSQL tables, startup hydration in `lifespan()`, restart-safe v8 / Macro Cycle dedup, zero-look-ahead forward-test evaluation (`GET /notifications/ledger`), and a 2-tab Notification Center + Live Signal Ledger UI (`135 passed` backend tests, `0` warnings inside `api/`, `next build` clean).
-- All 4 performance layers (`v0.8.1`–`v0.8.4`) and Stage 1 polish (`v0.8.5`: HTML-safe 1,024-char Telegram caption guard & retry backoff, static Solo-Quant title metadata, stale-data alert badge + retry, dead component cleanup) remain active and verified.
+**Context**: Solo-Quant is at **v0.8.7** (**Dual-Mode Terminal + Full 4-Layer Performance + Telegram Resilience & Persistence + Cloud Security & Hardening**):
+- **All 3 Reliability/Deployment Stages Complete (`v0.8.5`–`v0.8.7`)**:
+  - Stage 1 (`v0.8.5`): HTML-safe 1,024-char Telegram caption guard & retry backoff, static title metadata, stale-data alert badge + retry, dead UI cleanup.
+  - Stage 2 (`v0.8.6`): PostgreSQL `notification_settings` & `notified_signals` persistence, startup hydration, restart-safe dedup, zero-look-ahead `GET /notifications/ledger` + 2-tab UI & modern test confirmation dialog.
+  - Stage 3 (`v0.8.7`): Configurable `CORS_ORIGINS` whitelist, optional `SOLO_QUANT_API_KEY` (`X-API-Key`), `GET /health`, `127.0.0.1:5432` DB binding, `.env.example`, non-root Next.js `standalone` Docker image (`1.55GB -> 209MB`), Compose `service_healthy` orchestration, and automated `scripts/backup_db.sh` (`138 passed` backend tests, `0` warnings inside `api/`, `next build` clean, all 3 containers `(healthy)`).
 - Backtest engine look-ahead bias eliminated; MFE/MAE, slippage, and `FundingRate` PnL integrated across both v8 and Macro Cycle modes.
 - IndicatorEngine v8 pruned via Walk-Forward OOS (`is_hype` hacks deleted, `lsur` retained) alongside self-contained pure-price `Cycle_P_v16_1d` (`4/5 PASS` / `VALIDATED_PRICE_CYCLE`).
 - Dual Telegram scanners active (15-min `1h/4h` v8 + daily `00:05 UTC` `1d` Macro Cycle, both strictly closed-candle confirmed).
@@ -152,24 +154,26 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 - Phase E: Empirical Risk Profile Calibration & Red-Team Audit / OOS Pruning (`v0.7.0`)
 - Phase F: Macro Cycle Research (`Phase 1 -> 1.5 -> 1.6 Cycle_P_v16_1d`) & Dual-Mode Production Integration (`v0.8.0`)
 - Phase G (All 4/4 Layers ✅): Fetcher Caching/Dedup (`v0.8.1`) -> SQL Aggregate/Projection & GZip (`v0.8.2`) -> Pandas Vectorization & Regime Dedup (`v0.8.3`) -> Frontend Visibility Throttling & Chart Render Optimization (`v0.8.4`)
-- Phase H (Stage 1/3 ✅): Telegram Notifier Resilience, Metadata Title, Stale-Data Indicator & Dead UI Cleanup (`v0.8.5`)
-- Phase H (Stage 2/3 ✅): PostgreSQL Notification Persistence, Restart-Safe Dedup & Causal Live Signal Forward-Test Ledger (`v0.8.6`)
+- Phase H (All 3/3 Stages ✅):
+  - Stage 1 (`v0.8.5`): Telegram Notifier Resilience, Metadata Title, Stale-Data Indicator & Dead UI Cleanup
+  - Stage 2 (`v0.8.6`): PostgreSQL Notification Persistence, Restart-Safe Dedup & Causal Live Signal Forward-Test Ledger
+  - Stage 3 (`v0.8.7`): Cloud Security (`CORS_ORIGINS`, `X-API-Key`), `127.0.0.1:5432` DB Binding, Container Healthchecks, Next.js Standalone (`209MB`), & `pg_dump` Backup Script
 
-### 4.2 Next Goals (Roadmap Stage 3/3 & Phase 6+)
-1. **Stage 3/3 — Cloud Security & Infra Hardening**: Move DB credentials & API protection (`X-API-Key` / restricted CORS origins / `127.0.0.1:5432`) into env config, add `fastapi`/`nextjs` healthchecks, Next.js `output: 'standalone'`, and automated `pg_dump` backups.
-2. **Portfolio-Level 5-Asset Backtest & Orderbook Snapshots (Optional Research)**: Cross-asset equal-weight / volatility-targeted simulation on `Cycle_P_v16_1d` and periodic depth snapshot ingestion.
+### 4.2 Next Goals (Phase 6+ Optional Research)
+1. **Portfolio-Level 5-Asset Backtest & Orderbook Snapshots (Optional Research)**: Cross-asset equal-weight / volatility-targeted simulation on `Cycle_P_v16_1d` and periodic depth snapshot ingestion.
+2. **Real-Time Live Ledger Monitoring**: Accumulate live PostgreSQL `notified_signals` forward-test outcomes across v8 (`1h/4h`) and 1D Macro Cycle and evaluate forward vs backtest expectancy.
 
 ---
 
 ## 5. AI Agent Prompt (Copy-Paste to start next session)
 *Copy the prompt below to hand off this exact context to the next AI session:*
 
-「請扮演一位資深的全端工程師及加密貨幣分析師。請先閱讀 `SKILL.md` 與 `AI_HANDOFF.md` 以了解專案架構、核心理念與避坑規則。
+「請扮演一位資深的全端工程師及量化系統研究員。請先閱讀 `SKILL.md` 與 `AI_HANDOFF.md` 以了解專案架構、核心理念與避坑規則。
 
-目前系統位於 **Solo-Quant v0.8.6**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6、四層效能優化、Telegram 斷線重試／1024 字元保護、前端標題／斷線提醒清理、以及 PostgreSQL 通知設定持久化／已推播去重與實盤前向績效帳本；後端 `135 passed`，前端 `next build` 通過）。
+目前系統位於 **Solo-Quant v0.8.7**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6、四層效能優化、PostgreSQL 通知持久化／實盤前向帳本、以及 Stage 3 上雲部署與安全加固：CORS 白名單、`X-API-Key` 驗證、`/health`、`127.0.0.1:5432`、Next.js `standalone` `209MB` 非 root 映像檔與 `pg_dump` 自動備份；後端 `138 passed`，前端 `next build` 與三容器健康檢查皆通過）。
 
-**任務：推進最終階段部署與安全加固（Stage 3/3）**
-1. **Stage 3/3**：進行上雲部署與安全加固（敏感寫入端點 API Key 驗證／收斂 CORS、環境變數 `.env` 與本機限連 `5432`、容器 healthcheck、`pg_dump` 每日備份排程與 Next.js `standalone` 映像檔）。
-2. 遵循開發鐵則：零未來函數、嚴守 `strategy_mode="legacy_v8"`、`lsur_source="lsur"`、`allow_live_btc_cache=False` 隔離、以及測試與實盤 DB 分離原則；修改 `web/` 後務必重建 `nextjs` 容器。」
+**任務方向（依需求選擇推進）**
+1. **研究延伸**：建立 5 幣種投資組合層級回測（Equal-Weight / 波動率目標配置 on `Cycle_P_v16_1d`）或定期記錄盤口深度快照（Orderbook Snapshots）。
+2. **遵循開發鐵則**：零未來函數、嚴守 `strategy_mode="legacy_v8"`、`lsur_source="lsur"`、`allow_live_btc_cache=False` 隔離、以及測試與實盤 DB 分離原則；修改 `web/` 後務必重建 `nextjs` 容器。」
 
 

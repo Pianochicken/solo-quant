@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { getMarketData, getMarketOverview, MarketOverviewItem, SignalConfig, StrategyMode } from '@/lib/api';
+import { clearCache, getMarketData, getMarketOverview, MarketOverviewItem, SignalConfig, StrategyMode } from '@/lib/api';
 import AdvancedChart from '@/components/AdvancedChart';
 import SentimentPanel from '@/components/SentimentPanel';
 import { IndicatorsInfoModal } from '@/components/IndicatorsInfoModal';
@@ -357,8 +357,7 @@ export default function Dashboard() {
   const handleClearCache = async () => {
     try {
       setIsClearingCache(true);
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-      await fetch(`${apiUrl}/clear-cache`, { method: 'POST' });
+      await clearCache();
       // Force unmount/remount behavior or just refetch directly
       setData(null);
       setLoading(true);

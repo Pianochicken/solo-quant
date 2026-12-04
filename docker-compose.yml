@@ -3,15 +3,15 @@ services:
     image: postgres:15-alpine
     container_name: solo-quant-db
     environment:
-      POSTGRES_USER: quant_user
-      POSTGRES_PASSWORD: quant_password
-      POSTGRES_DB: quant_db
+      POSTGRES_USER: ${POSTGRES_USER:-quant_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-quant_password}
+      POSTGRES_DB: ${POSTGRES_DB:-quant_db}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U quant_user -d quant_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quant_user} -d ${POSTGRES_DB:-quant_db}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -32,10 +32,18 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - TZ=Asia/Taipei
-      - DATABASE_URL=postgresql+psycopg2://quant_user:quant_password@db:5432/quant_db
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-quant_user}:${POSTGRES_PASSWORD:-quant_password}@db:5432/${POSTGRES_DB:-quant_db}}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      - SOLO_QUANT_API_KEY=${SOLO_QUANT_API_KEY:-}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
       - NEXT_PUBLIC_TIMEZONE_OFFSET=${NEXT_PUBLIC_TIMEZONE_OFFSET:-8}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     restart: unless-stopped
 
   nextjs:
@@ -45,6 +53,7 @@ services:
       args:
         - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8000}
         - NEXT_PUBLIC_TIMEZONE_OFFSET=${NEXT_PUBLIC_TIMEZONE_OFFSET:-8}
+        - NEXT_PUBLIC_API_KEY=${NEXT_PUBLIC_API_KEY:-}
     container_name: solo-quant-web
     ports:
       - "3000:3000"
@@ -52,8 +61,16 @@ services:
       - TZ=Asia/Taipei
       - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       - NEXT_PUBLIC_TIMEZONE_OFFSET=${NEXT_PUBLIC_TIMEZONE_OFFSET:-8}
+      - NEXT_PUBLIC_API_KEY=${NEXT_PUBLIC_API_KEY:-}
     depends_on:
-      - fastapi
+      fastapi:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     restart: unless-stopped
 
 volumes:

@@ -1,16 +1,19 @@
 import asyncio
+import hmac
 import logging
 import math
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel as PydanticBaseModel
+from sqlalchemy import text
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -99,14 +102,49 @@ app = FastAPI(title="SoloQuant API", lifespan=lifespan)
 # Compress JSON responses >= 1KB transparently before CORS middleware
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-# Enable CORS for Next.js (usually runs on port 3000 locally, can add production URLs below)
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+
+
+def _parse_cors_origins() -> List[str]:
+    """
+    Parse comma-separated CORS_ORIGINS from environment while stripping wildcards ('*')
+    so allow_credentials=True never violates browser CORS security rules.
+    """
+    raw = os.getenv("CORS_ORIGINS", "")
+    parsed = [
+        origin.strip()
+        for origin in raw.split(",")
+        if origin.strip() and origin.strip() != "*"
+    ]
+    return parsed if parsed else list(DEFAULT_CORS_ORIGINS)
+
+
+def verify_api_key(
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+) -> None:
+    """
+    Optional API key protection for mutating/trigger endpoints.
+    When SOLO_QUANT_API_KEY is unset/empty (local dev), requests pass through;
+    when set, enforces constant-time matching against X-API-Key header.
+    """
+    expected = os.getenv("SOLO_QUANT_API_KEY", "").strip()
+    if not expected:
+        return None
+    if not x_api_key or not hmac.compare_digest(x_api_key, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing X-API-Key header.",
+        )
+    return None
+
+
+# Enable strict origin-whitelisted CORS for Next.js / configured production domains
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "https://solo-quant.vercel.app",  # Example Vercel app
-        "*"  # Accept from everywhere or restrict it to strict domains later
-    ],
+    allow_origins=_parse_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -144,7 +182,20 @@ def get_fetcher() -> DataFetcher:
 def read_root():
     return {"status": "SoloQuant API is running 🚀"}
 
-@app.post("/clear-cache")
+
+@app.get("/health")
+def health_check():
+    """Container & load-balancer healthcheck verifying live PostgreSQL connectivity."""
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+        return {"status": "ok", "database": "connected", "version": "0.8.7"}
+    except Exception as e:
+        logger.error(f"Healthcheck database query failed: {e}", exc_info=True)
+        raise HTTPException(status_code=503, detail="Database healthcheck failed.")
+
+
+@app.post("/clear-cache", dependencies=[Depends(verify_api_key)])
 def clear_cache():
     """
     Clears the in-memory cache and re-initializes DataFetcher.
@@ -177,7 +228,7 @@ def get_notif_config():
     return get_notification_config()
 
 
-@app.post("/notifications/config")
+@app.post("/notifications/config", dependencies=[Depends(verify_api_key)])
 def update_notif_config(body: NotificationConfigUpdate):
     """Update notification settings (toggle on/off, select symbols, mtf, protection, prealert, macro_cycle)."""
     return update_notification_config(
@@ -232,7 +283,7 @@ def get_notif_ledger(
         return crud.evaluate_signal_ledger(db, rows, live_prices=live_prices)
 
 
-@app.post("/notifications/test")
+@app.post("/notifications/test", dependencies=[Depends(verify_api_key)])
 async def test_notification():
     """Send a test notification to verify Telegram integration."""
     from api.core.notifier import send_telegram_message
@@ -242,7 +293,7 @@ async def test_notification():
     return {"status": "error", "message": "Failed to send. Check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID."}
 
 
-@app.post("/notifications/scan-now")
+@app.post("/notifications/scan-now", dependencies=[Depends(verify_api_key)])
 async def trigger_scan_now():
     """Manually trigger a signal scan (useful for testing without waiting 15 min)."""
     from api.core.signal_scanner import scan_and_notify
@@ -250,7 +301,7 @@ async def trigger_scan_now():
     return {"status": "success", "message": "Manual scan completed."}
 
 
-@app.post("/notifications/scan-macro-now")
+@app.post("/notifications/scan-macro-now", dependencies=[Depends(verify_api_key)])
 async def trigger_macro_scan_now():
     """Manually trigger the daily 1D Macro Cycle scan."""
     from api.core.signal_scanner import scan_macro_cycle_and_notify

@@ -156,6 +156,22 @@ export interface MarketData {
 }
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const API_KEY = process.env.NEXT_PUBLIC_API_KEY || '';
+
+export function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+    return {
+        ...(extra || {}),
+        ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
+    };
+}
+
+export async function clearCache(): Promise<void> {
+    const res = await fetch(`${API_BASE}/clear-cache`, {
+        method: 'POST',
+        headers: buildAuthHeaders(),
+    });
+    if (!res.ok) throw new Error('Failed to clear cache');
+}
 
 export function getTimezoneOffsetSec(): number {
     const envOffset = process.env.NEXT_PUBLIC_TIMEZONE_OFFSET;
@@ -619,7 +635,7 @@ export async function getNotificationConfig(): Promise<NotificationConfig> {
 export async function updateNotificationConfig(config: NotificationConfig): Promise<NotificationConfig> {
     const res = await fetch(`${API_BASE}/notifications/config`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(config)
     });
     if (!res.ok) throw new Error('Failed to update notification config');
@@ -648,7 +664,8 @@ export interface TestNotificationResponse {
 
 export async function sendTestNotification(): Promise<TestNotificationResponse> {
     const res = await fetch(`${API_BASE}/notifications/test`, {
-        method: 'POST'
+        method: 'POST',
+        headers: buildAuthHeaders(),
     });
     if (!res.ok) throw new Error('Failed to send test notification');
     const data = await res.json();

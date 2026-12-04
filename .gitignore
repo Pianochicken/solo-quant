@@ -45,6 +45,9 @@ __pycache__
 # Ignore downloaded CVD history data
 scripts/data/*.csv
 
+# Database Backups
+backups/
+
 # AI Agent Review Bundles
 codebase_for_agent.md
 solo_quant_core.zip
