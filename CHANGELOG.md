@@ -3,6 +3,16 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-12] v0.9.2 - Backend Short-TTL Market Response Cache & Pre-Serialized HTTP JSON
+- **Short-TTL, Bounded-LRU, Singleflight Response Cache (`api/main.py`)**:
+  - Added thread-safe bounded LRU cache (`_market_data_cache`, max `24` entries) and per-key singleflight locks (`_get_market_data_lock`) inside `_get_market_data_impl()` using tiered TTLs (`10.0s` intraday `15m`/`1h`/`4h`, `30.0s` daily/weekly `1d`/`1w` or `macro_cycle`), strictly bypassed when `allow_live_btc_cache=False`, `include_orderbook=True`, `btc_macro_regime`/`btc_macro_history` is supplied, or `price` is empty (keeping backtests, Telegram scanners, and overview pre-warmer computations strictly isolated).
+  - Kept Python `get_market_data()` `dict` return contract unchanged for internal callers/AST parity and added `get_market_data_http()` at `@app.get("/market/{symbol}")` returning pre-serialized UTF-8 JSON bytes (`X-Cache: MISS | HIT | BYPASS`) so cache hits skip both indicator recalculation and FastAPI `jsonable_encoder` (~82ms on 1,800 bars).
+  - Wired `_market_data_cache.clear()` and `_market_data_locks.clear()` into `POST /clear-cache`.
+- **Verification (`api/tests/test_market_response_cache.py`)**:
+  - Added 4 tests covering TTL hit/miss/`clear_cache`, strict bypass isolation (`allow_live_btc_cache=False`, `include_orderbook=True`, empty `price`), HTTP `X-Cache` headers + GZip compatibility, LRU eviction, and 4-thread singleflight coalescing.
+  - Full `pytest api/tests/ -v` (`solo-quant-api`): **`145 passed, 0 failed, 0 skipped`** (`28.11s`, `0` warnings inside `api/`).
+  - Live benchmark (`http://127.0.0.1:8000`): `BTC-USDT 4h limit=1000` dropped from `923.8ms` (`MISS`) to **`6.47ms`** (`HIT`); `BTC-USDT 1d limit=1800 macro_cycle` dropped from `686.8ms` (`MISS`) to **`8.61ms`** (`HIT`, `50.45ms` with live `gzip` compression).
+
 ## [2026-12-12] v0.9.1 - Persistent Terminal View Preferences & Macro Spot Overheat History
 - **Terminal View Preference Persistence (`web/app/page.tsx`)**:
   - Added SSR-safe `localStorage` persistence (`solo_quant_terminal_prefs_v1`) for `symbol`, `strategyMode`, `timeframe`, and `lastLegacyTf` via a `prefsHydrated` mount guard so reloading restores the user's selected mode (`⚡ v8 短波段` vs `🌊 大週期 (1D)`), asset, and timeframe without hydration mismatch or redundant default fetches.

@@ -1,15 +1,18 @@
 import asyncio
 import hmac
+import json
 import logging
 import math
 import os
 import threading
 import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel as PydanticBaseModel
@@ -157,6 +160,13 @@ _btc_history_cache: Dict[Tuple[int, str, int, bool], Dict[str, Any]] = {}
 _btc_history_locks_guard = threading.Lock()
 _btc_history_locks: Dict[Tuple[int, str, int, bool], threading.Lock] = {}
 BTC_HISTORY_CACHE_TTL_SEC = 45.0
+MARKET_DATA_CACHE_TTL_INTRADAY_SEC = 10.0
+MARKET_DATA_CACHE_TTL_DAILY_SEC = 30.0
+MARKET_DATA_CACHE_MAX_ENTRIES = 24
+_market_data_cache_guard = threading.Lock()
+_market_data_cache: "OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
+_market_data_locks_guard = threading.Lock()
+_market_data_locks: Dict[Tuple[Any, ...], threading.Lock] = {}
 _market_overview_cache: Dict[str, Any] = {
     "timestamp": 0.0,
     "data": []
@@ -170,6 +180,108 @@ def _get_btc_history_lock(key: Tuple[int, str, int, bool]) -> threading.Lock:
             lock = threading.Lock()
             _btc_history_locks[key] = lock
         return lock
+
+
+def _get_market_data_lock(key: Tuple[Any, ...]) -> threading.Lock:
+    with _market_data_locks_guard:
+        lock = _market_data_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _market_data_locks[key] = lock
+        return lock
+
+
+def _market_data_cache_ttl(timeframe: str, strategy_mode: str) -> float:
+    if timeframe in ("1d", "1w") or strategy_mode == "macro_cycle":
+        return MARKET_DATA_CACHE_TTL_DAILY_SEC
+    return MARKET_DATA_CACHE_TTL_INTRADAY_SEC
+
+
+def _build_market_data_cache_key(
+    fetcher: DataFetcher,
+    formatted_symbol: str,
+    timeframe: str,
+    limit: int,
+    ranging_threshold: int,
+    trending_threshold: int,
+    enable_protection: bool,
+    use_dynamic_profiles: bool,
+    enable_mtf_filter: bool,
+    min_score: float,
+    signal_types: Optional[str],
+    include_orderbook: bool,
+    include_breakdown: bool,
+    lsur_source: str,
+    strategy_mode: str,
+) -> Tuple[Any, ...]:
+    return (
+        id(fetcher),
+        formatted_symbol,
+        timeframe,
+        int(limit),
+        int(ranging_threshold),
+        int(trending_threshold),
+        bool(enable_protection),
+        bool(use_dynamic_profiles),
+        bool(enable_mtf_filter),
+        round(float(min_score), 6),
+        signal_types or "",
+        bool(include_orderbook),
+        bool(include_breakdown),
+        lsur_source,
+        strategy_mode,
+    )
+
+
+def _get_cached_market_entry(
+    cache_key: Tuple[Any, ...],
+    now: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    curr = time.time() if now is None else now
+    with _market_data_cache_guard:
+        entry = _market_data_cache.get(cache_key)
+        if entry is None:
+            return None
+        if (curr - float(entry["ts"])) >= float(entry["ttl"]):
+            _market_data_cache.pop(cache_key, None)
+            return None
+        _market_data_cache.move_to_end(cache_key)
+        return entry
+
+
+def _set_cached_market_entry(
+    cache_key: Tuple[Any, ...],
+    payload: Dict[str, Any],
+    ttl: float,
+    json_bytes: Optional[bytes] = None,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    curr = time.time() if now is None else now
+    entry = {
+        "ts": curr,
+        "ttl": float(ttl),
+        "payload": payload,
+        "json_bytes": json_bytes,
+    }
+    with _market_data_cache_guard:
+        expired_keys = [
+            k for k, v in _market_data_cache.items()
+            if (curr - float(v["ts"])) >= float(v["ttl"])
+        ]
+        for k in expired_keys:
+            _market_data_cache.pop(k, None)
+        _market_data_cache[cache_key] = entry
+        _market_data_cache.move_to_end(cache_key)
+        while len(_market_data_cache) > MARKET_DATA_CACHE_MAX_ENTRIES:
+            _market_data_cache.popitem(last=False)
+    return entry
+
+
+def _serialize_market_payload(payload: Dict[str, Any]) -> bytes:
+    try:
+        return json.dumps(payload, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except TypeError:
+        return json.dumps(jsonable_encoder(payload), allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
 def get_fetcher() -> DataFetcher:
@@ -205,6 +317,10 @@ def clear_cache():
     _btc_macro_cache = {}
     _btc_history_cache = {}
     _btc_history_locks = {}
+    with _market_data_cache_guard:
+        _market_data_cache.clear()
+    with _market_data_locks_guard:
+        _market_data_locks.clear()
     _market_overview_cache = {"timestamp": 0.0, "data": []}
     return {"status": "success", "message": "Fetcher re-initialized and cache cleared successfully"}
 
@@ -315,6 +431,98 @@ from api.core.indicators import IndicatorEngine
 from api.core.macro_cycle import analyze_macro_cycle
 
 @app.get("/market/{symbol}")
+def get_market_data_http(
+    symbol: str,
+    timeframe: str = '1d',
+    limit: int = 100,
+    ranging_threshold: int = 3,
+    trending_threshold: int = 3,
+    enable_protection: bool = False,
+    use_dynamic_profiles: bool = True,
+    enable_mtf_filter: bool = False,  # Layer 3: enable 4h regime MTF confirmation
+    min_score: float = 0.0,
+    signal_types: Optional[str] = "structure,reversion,breakout",
+    include_orderbook: bool = False,
+    include_breakdown: bool = True,
+    allow_live_btc_cache: bool = True,
+    lsur_source: str = "lsur",
+    strategy_mode: str = "legacy_v8",
+):
+    """
+    HTTP endpoint for market data with short-TTL pre-serialized JSON response caching.
+    """
+    if strategy_mode not in ("legacy_v8", "macro_cycle"):
+        raise HTTPException(status_code=400, detail=f"Invalid strategy_mode: {strategy_mode}")
+
+    formatted_symbol = symbol.replace('-', '/')
+    cache_eligible = bool(allow_live_btc_cache and not include_orderbook)
+    cache_key: Optional[Tuple[Any, ...]] = None
+
+    if cache_eligible:
+        fetcher = get_fetcher()
+        cache_key = _build_market_data_cache_key(
+            fetcher=fetcher,
+            formatted_symbol=formatted_symbol,
+            timeframe=timeframe,
+            limit=limit,
+            ranging_threshold=ranging_threshold,
+            trending_threshold=trending_threshold,
+            enable_protection=enable_protection,
+            use_dynamic_profiles=use_dynamic_profiles,
+            enable_mtf_filter=enable_mtf_filter,
+            min_score=min_score,
+            signal_types=signal_types,
+            include_orderbook=include_orderbook,
+            include_breakdown=include_breakdown,
+            lsur_source=lsur_source,
+            strategy_mode=strategy_mode,
+        )
+        cached_entry = _get_cached_market_entry(cache_key)
+        if cached_entry is not None:
+            cached_bytes = cached_entry.get("json_bytes")
+            if cached_bytes is None:
+                cached_bytes = _serialize_market_payload(cached_entry["payload"])
+                with _market_data_cache_guard:
+                    live_entry = _market_data_cache.get(cache_key)
+                    if live_entry is not None and live_entry.get("json_bytes") is None:
+                        live_entry["json_bytes"] = cached_bytes
+            return Response(
+                content=cached_bytes,
+                media_type="application/json",
+                headers={"X-Cache": "HIT"},
+            )
+
+    payload = _get_market_data_impl(
+        symbol=symbol,
+        timeframe=timeframe,
+        limit=limit,
+        ranging_threshold=ranging_threshold,
+        trending_threshold=trending_threshold,
+        enable_protection=enable_protection,
+        use_dynamic_profiles=use_dynamic_profiles,
+        enable_mtf_filter=enable_mtf_filter,
+        min_score=min_score,
+        signal_types=signal_types,
+        include_orderbook=include_orderbook,
+        include_breakdown=include_breakdown,
+        allow_live_btc_cache=allow_live_btc_cache,
+        lsur_source=lsur_source,
+        strategy_mode=strategy_mode,
+    )
+    raw_bytes = _serialize_market_payload(payload)
+    if cache_eligible and cache_key is not None:
+        with _market_data_cache_guard:
+            live_entry = _market_data_cache.get(cache_key)
+            if live_entry is not None and live_entry.get("json_bytes") is None:
+                live_entry["json_bytes"] = raw_bytes
+
+    return Response(
+        content=raw_bytes,
+        media_type="application/json",
+        headers={"X-Cache": "MISS" if cache_eligible else "BYPASS"},
+    )
+
+
 def get_market_data(
     symbol: str, 
     timeframe: str = '1d', 
@@ -375,14 +583,118 @@ def _get_market_data_impl(
     lsur_source: str = "lsur",
     strategy_mode: str = "legacy_v8",
 ):
-    global _btc_macro_cache
     if strategy_mode not in ("legacy_v8", "macro_cycle"):
         raise HTTPException(status_code=400, detail=f"Invalid strategy_mode: {strategy_mode}")
-    # Fix symbol format
+
     formatted_symbol = symbol.replace('-', '/')
+    fetcher = get_fetcher()
+    use_response_cache = (
+        bool(allow_live_btc_cache)
+        and not include_orderbook
+        and btc_macro_regime is None
+        and btc_macro_history is None
+    )
+    if not use_response_cache:
+        return _compute_market_data_payload(
+            fetcher=fetcher,
+            formatted_symbol=formatted_symbol,
+            timeframe=timeframe,
+            limit=limit,
+            ranging_threshold=ranging_threshold,
+            trending_threshold=trending_threshold,
+            enable_protection=enable_protection,
+            use_dynamic_profiles=use_dynamic_profiles,
+            enable_mtf_filter=enable_mtf_filter,
+            btc_macro_regime=btc_macro_regime,
+            btc_macro_history=btc_macro_history,
+            min_score=min_score,
+            signal_types=signal_types,
+            include_orderbook=include_orderbook,
+            include_breakdown=include_breakdown,
+            allow_live_btc_cache=allow_live_btc_cache,
+            lsur_source=lsur_source,
+            strategy_mode=strategy_mode,
+        )
+
+    cache_key = _build_market_data_cache_key(
+        fetcher=fetcher,
+        formatted_symbol=formatted_symbol,
+        timeframe=timeframe,
+        limit=limit,
+        ranging_threshold=ranging_threshold,
+        trending_threshold=trending_threshold,
+        enable_protection=enable_protection,
+        use_dynamic_profiles=use_dynamic_profiles,
+        enable_mtf_filter=enable_mtf_filter,
+        min_score=min_score,
+        signal_types=signal_types,
+        include_orderbook=include_orderbook,
+        include_breakdown=include_breakdown,
+        lsur_source=lsur_source,
+        strategy_mode=strategy_mode,
+    )
+    cached_entry = _get_cached_market_entry(cache_key)
+    if cached_entry is not None:
+        return cached_entry["payload"]
+
+    with _get_market_data_lock(cache_key):
+        cached_entry = _get_cached_market_entry(cache_key)
+        if cached_entry is not None:
+            return cached_entry["payload"]
+
+        result = _compute_market_data_payload(
+            fetcher=fetcher,
+            formatted_symbol=formatted_symbol,
+            timeframe=timeframe,
+            limit=limit,
+            ranging_threshold=ranging_threshold,
+            trending_threshold=trending_threshold,
+            enable_protection=enable_protection,
+            use_dynamic_profiles=use_dynamic_profiles,
+            enable_mtf_filter=enable_mtf_filter,
+            btc_macro_regime=btc_macro_regime,
+            btc_macro_history=btc_macro_history,
+            min_score=min_score,
+            signal_types=signal_types,
+            include_orderbook=include_orderbook,
+            include_breakdown=include_breakdown,
+            allow_live_btc_cache=allow_live_btc_cache,
+            lsur_source=lsur_source,
+            strategy_mode=strategy_mode,
+        )
+        if result.get("data", {}).get("price"):
+            _set_cached_market_entry(
+                cache_key=cache_key,
+                payload=result,
+                ttl=_market_data_cache_ttl(timeframe, strategy_mode),
+            )
+        return result
+
+
+def _compute_market_data_payload(
+    *,
+    fetcher: DataFetcher,
+    formatted_symbol: str,
+    timeframe: str = '1d',
+    limit: int = 100,
+    ranging_threshold: int = 3,
+    trending_threshold: int = 3,
+    enable_protection: bool = False,
+    use_dynamic_profiles: bool = True,
+    enable_mtf_filter: bool = False,
+    btc_macro_regime: Optional[Dict] = None,
+    btc_macro_history: Optional[List[Dict]] = None,
+    min_score: float = 0.0,
+    signal_types: Optional[str] = "structure,reversion,breakout",
+    include_orderbook: bool = False,
+    include_breakdown: bool = True,
+    allow_live_btc_cache: bool = True,
+    lsur_source: str = "lsur",
+    strategy_mode: str = "legacy_v8",
+):
+    global _btc_macro_cache
     
     try:
-        fetcher = get_fetcher()
         
         # Helper: Map CCXT timeframe to OKX Rubik/OI period
         # OKX Rubik API supports: '5m', '1H', '1D'
