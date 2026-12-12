@@ -6,8 +6,6 @@ import { getThresholds } from '@/lib/thresholds';
 import { getPricePrecision } from '@/lib/utils';
 import { MacroCycleState, MacroCycleZonePoint, StrategyMode } from '@/lib/api';
 
-const EMPTY_GRID_LINES: number[] = [];
-
 interface CrosshairMaps {
     priceMap: Map<number, any>;
     rsiMap: Map<number, any>;
@@ -107,10 +105,9 @@ interface AdvancedChartProps {
         macro_cycle_zones?: MacroCycleZonePoint[];
         macro_cycle_state?: MacroCycleState | null;
     } | null;
-    gridLines?: number[];
 }
 
-function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', data, indicators, gridLines = EMPTY_GRID_LINES }: AdvancedChartProps) {
+function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', data, indicators }: AdvancedChartProps) {
     const T = getThresholds(timeframe);
     const isSyncingRef = useRef(false);
     const crosshairMapsRef = useRef<CrosshairMaps>(createEmptyCrosshairMaps());
@@ -148,7 +145,6 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
     const [showCycleZones, setShowCycleZones] = React.useState(true);
     const [showWhaleRatio, setShowWhaleRatio] = React.useState(true);
     const [showRetailRatio, setShowRetailRatio] = React.useState(true);
-    const gridLinesRef = useRef<any[]>([]);
     const markersPluginRef = useRef<any>(null);
     const cycleZoneSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
     const ema20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
@@ -932,25 +928,6 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
             }
         }
     }, [showWhaleRatio, showRetailRatio, data?.price, indicators?.top_ls_history, indicators?.lsur_history]);
-
-    // 2F. DECOUPLED OVERLAYS: Grid Lines on Price Chart
-    useEffect(() => {
-        const series = mainSeriesRef.current;
-        if (!series) return;
-        gridLinesRef.current.forEach(l => series.removePriceLine(l));
-        gridLinesRef.current = [];
-
-        gridLines.filter(p => !isNaN(p) && p > 0).forEach((price) => {
-            const line = series.createPriceLine({
-                price: price,
-                color: '#eab308',
-                lineWidth: 1,
-                lineStyle: 3,
-                axisLabelVisible: false
-            });
-            gridLinesRef.current.push(line);
-        });
-    }, [gridLines]);
 
     return (
         <div className="w-full flex flex-col gap-1 bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden shadow-lg p-1">

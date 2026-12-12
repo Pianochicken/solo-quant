@@ -136,8 +136,6 @@ function getSignalBadge(sig: any) {
   }
 }
 
-const EMPTY_GRID_LINES: number[] = [];
-
 const TIMEFRAMES = [
   { label: '15分', value: '15m' },
   { label: '1小時', value: '1h' },
@@ -896,7 +894,6 @@ export default function Dashboard() {
                 strategyMode={strategyMode}
                 data={data?.data || null}
                 indicators={data?.indicators || null}
-                gridLines={EMPTY_GRID_LINES}
               />
             </div>
 

@@ -3,6 +3,18 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-12] v0.9.4 - Legacy Grid Bot Backend & Frontend Dead Code Removal
+- **Retired Backend Modules & Unauthenticated Endpoints Removed (`api/main.py`, deleted legacy files)**:
+  - Deleted retired Grid Bot backend & debug modules: `api/quant/grid_bot.py`, `api/quant/backtester.py`, `api/quant/strategy.py`, `api/core/execution.py`, and `scripts/debug/debug_backtest_logic.py`.
+  - Removed unauthenticated `/quant/smart-params/{symbol}`, `/quant/grid/preview`, `/quant/grid/start`, and `/quant/backtest` routes alongside module-level `executor = ExecutionHandler(...)` instantiation from `api/main.py` (eliminating eager `DataFetcher()` initialization at import time), while keeping `POST /quant/signal-backtest` (`SignalBacktestParams(PydanticBaseModel)`) intact.
+- **Dead Frontend Grid Helpers & Chart Plumbing Removed (`web/lib/api.ts`, `web/app/page.tsx`, `web/components/AdvancedChart.tsx`)**:
+  - Removed unused `GridParams`, `GridPreview`, `previewGrid`, `startGrid`, `BacktestParams`, `BacktestResult`, `runBacktest`, `SmartGridParams`, and `getSmartGridParams` from `web/lib/api.ts`.
+  - Removed `EMPTY_GRID_LINES`, `gridLines` prop, `gridLinesRef`, and grid price-line effect from `web/app/page.tsx` and `web/components/AdvancedChart.tsx`.
+- **Verification (`api/tests/test_security_and_health.py`)**:
+  - Added `test_legacy_grid_routes_removed_while_signal_backtest_active()` asserting all 4 retired routes return unregistered/`404` while `/quant/signal-backtest` remains active.
+  - Full `pytest api/tests/ -v` (`solo-quant-api`): **`150 passed, 0 failed, 0 skipped`** (`24.14s`, `0` warnings inside `api/`).
+  - `cd web && ./node_modules/.bin/tsc --noEmit && npm run build`: exited `0`; rebuilt `nextjs` & restarted `fastapi`; live `/` (`200`), `/backtest` (`200`), `/health` (`200`), `/quant/grid/start` (`404`), `/quant/backtest` (`404`), all 3 containers `(healthy)`.
+
 ## [2026-12-12] v0.9.3 - API Container Memory Reduction (Narrow CCXT Markets, Arena Cap & GC Hygiene)
 - **Narrowed CCXT Market Loading & Singleflight Deduplication (`api/core/fetcher.py`)**:
   - Restricted `ccxt.okx` (`fetchMarkets: {'types': ['swap']}`, `5,100 -> 564` markets) and `ccxt.binance` (`fetchMarkets: {'types': ['linear']}`, `4,763 -> 965` markets) so spot/options/margin metadata are never loaded into RAM.

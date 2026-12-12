@@ -126,3 +126,18 @@ def test_parse_cors_origins_strips_wildcard_and_whitespace(monkeypatch):
         "http://localhost:3000",
         "http://127.0.0.1:3000",
     ]
+
+
+def test_legacy_grid_routes_removed_while_signal_backtest_active():
+    pytest.importorskip("fastapi")
+    import api.main as api_main
+
+    registered_paths = {getattr(r, "path", "") for r in api_main.app.routes}
+    for retired in (
+        "/quant/smart-params/{symbol}",
+        "/quant/grid/preview",
+        "/quant/grid/start",
+        "/quant/backtest",
+    ):
+        assert retired not in registered_paths
+    assert "/quant/signal-backtest" in registered_paths
