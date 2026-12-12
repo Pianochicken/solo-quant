@@ -219,6 +219,7 @@ class NotificationConfigUpdate(PydanticBaseModel):
     enable_mtf_filter: Optional[bool] = None
     enable_protection: Optional[bool] = None
     allow_intraday_prealert: Optional[bool] = None
+    enable_v8_alerts: Optional[bool] = None
     enable_macro_cycle_alerts: Optional[bool] = None
 
 
@@ -230,13 +231,14 @@ def get_notif_config():
 
 @app.post("/notifications/config", dependencies=[Depends(verify_api_key)])
 def update_notif_config(body: NotificationConfigUpdate):
-    """Update notification settings (toggle on/off, select symbols, mtf, protection, prealert, macro_cycle)."""
+    """Update notification settings (toggle on/off, select symbols, mtf, protection, prealert, v8, macro_cycle)."""
     return update_notification_config(
         enabled=body.enabled,
         monitored_symbols=body.monitored_symbols,
         enable_mtf_filter=body.enable_mtf_filter,
         enable_protection=body.enable_protection,
         allow_intraday_prealert=body.allow_intraday_prealert,
+        enable_v8_alerts=body.enable_v8_alerts,
         enable_macro_cycle_alerts=body.enable_macro_cycle_alerts,
         persist=True,
     )

@@ -257,7 +257,7 @@ export function NotificationSettingsModal({ isOpen, onClose, initialTab = 'setti
                                                 🌊 每日 1D 大週期拐點推播 (Macro Cycle 1D)
                                             </h3>
                                             <p className="text-xs text-zinc-500 mt-1">
-                                                每日日線收盤後（00:05 UTC / 08:05 UTC+8）自動檢查 Phase 1.6 大底、主升啟動與逃頂／轉熊防禦訊號。
+                                                每日日線收盤後（00:05 UTC / 08:05 UTC+8）自動檢查 Phase 1.6 大底、主升啟動、逃頂／轉熊防禦，含獨立現貨高檔大熱警戒與逃頂提醒。
                                             </p>
                                         </div>
                                         <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -271,7 +271,29 @@ export function NotificationSettingsModal({ isOpen, onClose, initialTab = 'setti
                                         </label>
                                     </div>
 
-                                    <div className="pt-4 border-t border-zinc-800 space-y-3">
+                                    <div className="pt-4 border-t border-zinc-800 flex items-center justify-between gap-4">
+                                        <div>
+                                            <h3 className="text-sm font-medium text-purple-300 flex items-center gap-1.5">
+                                                ⚡ v8 短波段推播 (1h / 4h)
+                                            </h3>
+                                            <p className="text-xs text-zinc-500 mt-1">
+                                                每小時掃描 1h/4h 短波段買賣訊號；若只想專注 1D 大週期與現貨大熱賣出提醒，可直接關閉此項保持安靜。
+                                            </p>
+                                        </div>
+                                        <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                                            <input
+                                                type="checkbox"
+                                                className="sr-only peer"
+                                                checked={config.enable_v8_alerts ?? true}
+                                                onChange={(e) => setConfig({ ...config, enable_v8_alerts: e.target.checked })}
+                                            />
+                                            <div className="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+                                        </label>
+                                    </div>
+
+                                    <div className={`pt-4 border-t border-zinc-800 space-y-3 transition-opacity ${
+                                        (config.enable_v8_alerts ?? true) ? '' : 'opacity-50 pointer-events-none'
+                                    }`}>
                                         <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">v8 掃描過濾與重繪保護</h3>
 
                                         <label className="flex items-center justify-between gap-3 cursor-pointer p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/70">

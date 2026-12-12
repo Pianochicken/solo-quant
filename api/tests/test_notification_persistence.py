@@ -49,6 +49,7 @@ def _restore_scanner_globals():
         signal_scanner._enable_mtf_filter,
         signal_scanner._enable_protection,
         signal_scanner._allow_intraday_prealert,
+        signal_scanner._enable_v8_alerts,
         signal_scanner._enable_macro_cycle_alerts,
         signal_scanner._db_persistence_enabled,
         {k: set(v) for k, v in signal_scanner._notified_signal_keys.items()},
@@ -65,6 +66,7 @@ def _restore_scanner_globals():
             signal_scanner._enable_mtf_filter,
             signal_scanner._enable_protection,
             signal_scanner._allow_intraday_prealert,
+            signal_scanner._enable_v8_alerts,
             signal_scanner._enable_macro_cycle_alerts,
             signal_scanner._db_persistence_enabled,
             signal_scanner._notified_signal_keys,
@@ -82,12 +84,14 @@ def test_notification_config_persists_across_restart():
     signal_scanner._enable_mtf_filter = True
     signal_scanner._enable_protection = True
     signal_scanner._allow_intraday_prealert = False
+    signal_scanner._enable_v8_alerts = True
     signal_scanner._enable_macro_cycle_alerts = True
 
     # 1. Initial boot seeds singleton NotificationSetting row
     seeded = signal_scanner.init_scanner_state_from_db(session_factory=factory)
     assert seeded["persisted"] is True
     assert seeded["enabled"] is True
+    assert seeded["enable_v8_alerts"] is True
 
     # 2. User toggles several flags and narrows monitored symbols
     updated = signal_scanner.update_notification_config(
@@ -96,11 +100,13 @@ def test_notification_config_persists_across_restart():
         enable_mtf_filter=False,
         enable_protection=False,
         allow_intraday_prealert=True,
+        enable_v8_alerts=False,
         enable_macro_cycle_alerts=False,
         persist=True,
         session_factory=factory,
     )
     assert updated["enabled"] is False
+    assert updated["enable_v8_alerts"] is False
     assert updated["monitored_symbols"] == ["BTC/USDT", "SOL/USDT"]
 
     # 3. Simulate container restart by resetting in-memory globals
@@ -109,6 +115,7 @@ def test_notification_config_persists_across_restart():
     signal_scanner._enable_mtf_filter = True
     signal_scanner._enable_protection = True
     signal_scanner._allow_intraday_prealert = False
+    signal_scanner._enable_v8_alerts = True
     signal_scanner._enable_macro_cycle_alerts = True
     signal_scanner._db_persistence_enabled = False
 
@@ -120,6 +127,7 @@ def test_notification_config_persists_across_restart():
     assert restored["enable_mtf_filter"] is False
     assert restored["enable_protection"] is False
     assert restored["allow_intraday_prealert"] is True
+    assert restored["enable_v8_alerts"] is False
     assert restored["enable_macro_cycle_alerts"] is False
 
 
@@ -486,6 +494,7 @@ def test_notifications_ledger_and_config_api_contract(monkeypatch):
             "enable_mtf_filter": True,
             "enable_protection": False,
             "allow_intraday_prealert": True,
+            "enable_v8_alerts": False,
             "enable_macro_cycle_alerts": False,
         },
     )
@@ -493,18 +502,21 @@ def test_notifications_ledger_and_config_api_contract(monkeypatch):
     cfg_body = post_resp.json()
     assert cfg_body["persisted"] is True
     assert cfg_body["enabled"] is False
+    assert cfg_body["enable_v8_alerts"] is False
     assert cfg_body["monitored_symbols"] == ["BTC/USDT", "ETH/USDT"]
     assert cfg_body["enable_protection"] is False
 
     get_resp = client.get("/notifications/config")
     assert get_resp.status_code == 200
     assert get_resp.json()["allow_intraday_prealert"] is True
+    assert get_resp.json()["enable_v8_alerts"] is False
 
     # Verify DB row directly
     with factory() as db:
         row = db.query(NotificationSetting).filter(NotificationSetting.id == 1).first()
         assert row is not None
         assert row.enabled is False
+        assert row.enable_v8_alerts is False
         assert row.monitored_symbols == ["BTC/USDT", "ETH/USDT"]
 
         crud.record_notified_signal(
@@ -531,3 +543,88 @@ def test_notifications_ledger_and_config_api_contract(monkeypatch):
     # 3. Invalid strategy_mode returns 400
     bad_resp = client.get("/notifications/ledger?strategy_mode=bogus")
     assert bad_resp.status_code == 400
+
+
+def test_v8_toggle_disables_v8_scan_without_blocking_macro_cycle_scan():
+    """
+    When enable_v8_alerts=False and enable_macro_cycle_alerts=True (quiet macro-only mode),
+    scan_and_notify() must skip dispatching any 1h/4h v8 alerts while scan_macro_cycle_and_notify()
+    continues sending 1D Macro Cycle / Spot Overheat alerts normally.
+    """
+    closed_bar_1h = 1_790_000_000 - 3600
+    unclosed_bar_1h = 1_790_000_000
+    now_1h = unclosed_bar_1h + 25
+
+    def fake_v8_data(symbol, timeframe="1h", **kwargs):
+        return {
+            "data": {
+                "price": [
+                    {"time": closed_bar_1h, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5},
+                    {"time": unclosed_bar_1h, "open": 100.5, "high": 101.5, "low": 100.0, "close": 101.0},
+                ]
+            },
+            "indicators": {
+                "lsur_markers": [
+                    {
+                        "time": closed_bar_1h,
+                        "direction": "bearish",
+                        "score": 5.0,
+                        "strategy_type": "reversion",
+                        "text": "⚡ 5/10 [R]",
+                    }
+                ]
+            },
+        }
+
+    closed_bar_1d = 1_789_900_800
+    unclosed_bar_1d = closed_bar_1d + 86400
+    now_1d = unclosed_bar_1d + 300
+
+    def fake_macro_data(symbol, timeframe="1d", **kwargs):
+        return {
+            "data": {
+                "price": [
+                    {"time": closed_bar_1d, "open": 100.0, "high": 115.0, "low": 99.0, "close": 112.0},
+                    {"time": unclosed_bar_1d, "open": 112.0, "high": 114.0, "low": 110.0, "close": 113.0},
+                ]
+            },
+            "indicators": {
+                "lsur_markers": [
+                    {
+                        "time": closed_bar_1d,
+                        "direction": "bullish",
+                        "cycle_event": "BEAR_BOTTOM_V16",
+                        "price": 112.0,
+                        "base_stop": 95.0,
+                        "mayer": 0.92,
+                    }
+                ],
+                "macro_cycle_state": {"mayer_multiple": 0.92, "dd_180_pct": 38.0},
+            },
+        }
+
+    sent_payloads = []
+
+    async def fake_send_chart(text, **kwargs):
+        sent_payloads.append((kwargs.get("timeframe"), text))
+        return True
+
+    signal_scanner._notifications_enabled = True
+    signal_scanner._enable_v8_alerts = False
+    signal_scanner._enable_macro_cycle_alerts = True
+    signal_scanner._monitored_symbols = ["BTC/USDT"]
+    signal_scanner._notified_signal_keys.clear()
+    signal_scanner._notified_macro_cycle_keys.clear()
+
+    with patch("api.core.signal_scanner.send_signal_with_chart", side_effect=fake_send_chart), \
+         patch("api.core.signal_scanner.asyncio.sleep", return_value=None):
+        with patch("api.core.signal_scanner.time.time", return_value=float(now_1h)):
+            asyncio.run(signal_scanner.scan_and_notify(timeframes=["1h", "4h"], market_data_fn=fake_v8_data))
+        assert sent_payloads == []
+
+        with patch("api.core.signal_scanner.time.time", return_value=float(now_1d)):
+            asyncio.run(signal_scanner.scan_macro_cycle_and_notify(market_data_fn=fake_macro_data))
+
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0][0] == "1d"
+    assert "BEAR_BOTTOM_V16" in sent_payloads[0][1]

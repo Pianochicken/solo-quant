@@ -582,6 +582,7 @@ export interface NotificationConfig {
     enable_mtf_filter?: boolean;
     enable_protection?: boolean;
     allow_intraday_prealert?: boolean;
+    enable_v8_alerts?: boolean;
     enable_macro_cycle_alerts?: boolean;
     persisted?: boolean;
 }

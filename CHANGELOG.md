@@ -3,6 +3,16 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-12] v0.9.0 - Independent v8 Telegram Toggle (`enable_v8_alerts`)
+- **PostgreSQL Schema, Migration & Scanner Gate (`api/db/models.py`, `api/db/crud.py`, `api/core/signal_scanner.py`, `api/main.py`)**:
+  - Added `enable_v8_alerts` (`BOOLEAN NOT NULL DEFAULT TRUE`) to `NotificationSetting` (`notification_settings`) with idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migration in `run_db_migrations()` before startup hydration.
+  - Wired `_enable_v8_alerts` into `init_scanner_state_from_db()`, `get_notification_config()`, `update_notification_config()`, `NotificationConfigUpdate`, and `scan_and_notify()` (`if not _notifications_enabled or not _enable_v8_alerts:`), allowing users to silence `1h/4h` v8 alerts independently while keeping daily `1D` Macro Cycle & Spot Overheat alerts active.
+- **Notification Center UI (`web/lib/api.ts`, `web/components/NotificationSettingsModal.tsx`)**:
+  - Added `enable_v8_alerts` to `NotificationConfig` and exposed the `⚡ v8 短波段推播 (1h / 4h)` toggle switch above v8 sub-filters (auto-dimming sub-filters when v8 alerts are off) in `NotificationSettingsModal.tsx`.
+- **Verification**:
+  - Extended `api/tests/test_notification_persistence.py` with `enable_v8_alerts` restart persistence, FastAPI contract assertions, and `test_v8_toggle_disables_v8_scan_without_blocking_macro_cycle_scan()`; full `pytest api/tests/ -v` (`solo-quant-api`): **`141 passed, 0 failed, 0 skipped`** (`33.19s`, `0` warnings inside `api/`).
+  - `cd web && ./node_modules/.bin/tsc --noEmit && npm run build`: exited `0` (`4.7s`).
+
 ## [2026-12-12] v0.8.9 - Minimalist 3-Color Macro Chart, Action Verdict Checklist & Independent Spot Overheat Alerts
 - **Plain Action Guidance, Transparent Criteria Checklist & Spot Overheat Engine (`api/core/macro_cycle.py`)**:
   - Added `_build_action_guidance_and_checklist()` returning `action_code` (`WAIT` | `WATCH` | `HOLD_BUY` | `PREPARE_SELL`), plain-Chinese `action_label`, `spot_holder_note`, and a 5-row transparent `criteria_checklist` (showing live Mayer, RSI, `EMA20`, `EMA50`, and `EMA200` values vs exact thresholds) inside `macro_cycle_state`.

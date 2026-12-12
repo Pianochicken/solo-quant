@@ -35,6 +35,10 @@ def run_db_migrations(engine):
             "ALTER TABLE market_data_points "
             "ADD COLUMN IF NOT EXISTS top_ls_position_ratio DOUBLE PRECISION;"
         ))
+        conn.execute(text(
+            "ALTER TABLE notification_settings "
+            "ADD COLUMN IF NOT EXISTS enable_v8_alerts BOOLEAN NOT NULL DEFAULT TRUE;"
+        ))
         upper_count = conn.execute(text(
             "SELECT COUNT(*) FROM market_data_points WHERE timeframe <> LOWER(timeframe);"
         )).scalar() or 0
@@ -339,6 +343,7 @@ def upsert_notification_setting(
     enable_protection: bool,
     allow_intraday_prealert: bool,
     enable_macro_cycle_alerts: bool,
+    enable_v8_alerts: bool = True,
 ) -> NotificationSetting:
     """Create or update singleton notification settings (dialect-neutral ORM for PG & SQLite)."""
     now_dt = datetime.now(timezone.utc)
@@ -351,6 +356,7 @@ def upsert_notification_setting(
             enable_mtf_filter=bool(enable_mtf_filter),
             enable_protection=bool(enable_protection),
             allow_intraday_prealert=bool(allow_intraday_prealert),
+            enable_v8_alerts=bool(enable_v8_alerts),
             enable_macro_cycle_alerts=bool(enable_macro_cycle_alerts),
             updated_at=now_dt,
         )
@@ -361,6 +367,7 @@ def upsert_notification_setting(
         row.enable_mtf_filter = bool(enable_mtf_filter)
         row.enable_protection = bool(enable_protection)
         row.allow_intraday_prealert = bool(allow_intraday_prealert)
+        row.enable_v8_alerts = bool(enable_v8_alerts)
         row.enable_macro_cycle_alerts = bool(enable_macro_cycle_alerts)
         row.updated_at = now_dt
     db.commit()

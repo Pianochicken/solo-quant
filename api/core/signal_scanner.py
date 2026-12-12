@@ -36,6 +36,7 @@ _monitored_symbols: List[str] = list(DEFAULT_SYMBOLS)
 _enable_mtf_filter: bool = True
 _enable_protection: bool = True  # Full Macro default
 _allow_intraday_prealert: bool = False  # Closed-candle confirmation default (anti-repainting)
+_enable_v8_alerts: bool = True
 _enable_macro_cycle_alerts: bool = True
 _db_persistence_enabled: bool = False
 _notified_signal_keys: Dict[str, set] = {}
@@ -70,6 +71,7 @@ def get_notification_config() -> dict:
         "enable_mtf_filter": _enable_mtf_filter,
         "enable_protection": _enable_protection,
         "allow_intraday_prealert": _allow_intraday_prealert,
+        "enable_v8_alerts": _enable_v8_alerts,
         "enable_macro_cycle_alerts": _enable_macro_cycle_alerts,
         "persisted": _db_persistence_enabled,
     }
@@ -85,7 +87,7 @@ def init_scanner_state_from_db(
     If no persisted NotificationSetting row exists yet, seeds row id=1 with current defaults.
     """
     global _notifications_enabled, _monitored_symbols, _enable_mtf_filter
-    global _enable_protection, _allow_intraday_prealert, _enable_macro_cycle_alerts
+    global _enable_protection, _allow_intraday_prealert, _enable_v8_alerts, _enable_macro_cycle_alerts
     global _db_persistence_enabled, _recent_directional_signals
 
     factory = session_factory or SessionLocal
@@ -104,6 +106,7 @@ def init_scanner_state_from_db(
             _enable_mtf_filter = bool(setting.enable_mtf_filter)
             _enable_protection = bool(setting.enable_protection)
             _allow_intraday_prealert = bool(setting.allow_intraday_prealert)
+            _enable_v8_alerts = bool(getattr(setting, "enable_v8_alerts", True))
             _enable_macro_cycle_alerts = bool(setting.enable_macro_cycle_alerts)
         else:
             crud.upsert_notification_setting(
@@ -114,6 +117,7 @@ def init_scanner_state_from_db(
                 enable_protection=_enable_protection,
                 allow_intraday_prealert=_allow_intraday_prealert,
                 enable_macro_cycle_alerts=_enable_macro_cycle_alerts,
+                enable_v8_alerts=_enable_v8_alerts,
             )
 
         rows = crud.get_recent_notified_signals(db, cutoff_dt)
@@ -165,11 +169,12 @@ def update_notification_config(
     enable_protection: Optional[bool] = None,
     allow_intraday_prealert: Optional[bool] = None,
     enable_macro_cycle_alerts: Optional[bool] = None,
+    enable_v8_alerts: Optional[bool] = None,
     persist: Optional[bool] = None,
     session_factory: Optional[Callable] = None,
 ) -> dict:
     """Update notification settings and optionally persist to PostgreSQL."""
-    global _notifications_enabled, _monitored_symbols, _enable_mtf_filter, _enable_protection, _allow_intraday_prealert, _enable_macro_cycle_alerts
+    global _notifications_enabled, _monitored_symbols, _enable_mtf_filter, _enable_protection, _allow_intraday_prealert, _enable_v8_alerts, _enable_macro_cycle_alerts
 
     if enabled is not None:
         _notifications_enabled = enabled
@@ -181,6 +186,8 @@ def update_notification_config(
         _enable_protection = enable_protection
     if allow_intraday_prealert is not None:
         _allow_intraday_prealert = allow_intraday_prealert
+    if enable_v8_alerts is not None:
+        _enable_v8_alerts = enable_v8_alerts
     if enable_macro_cycle_alerts is not None:
         _enable_macro_cycle_alerts = enable_macro_cycle_alerts
 
@@ -197,6 +204,7 @@ def update_notification_config(
                     enable_protection=_enable_protection,
                     allow_intraday_prealert=_allow_intraday_prealert,
                     enable_macro_cycle_alerts=_enable_macro_cycle_alerts,
+                    enable_v8_alerts=_enable_v8_alerts,
                 )
         except Exception as e:
             logger.error(f"Failed to persist notification config to DB: {e}", exc_info=True)
@@ -204,7 +212,7 @@ def update_notification_config(
     logger.info(
         f"Notification config updated: enabled={_notifications_enabled}, symbols={_monitored_symbols}, "
         f"mtf={_enable_mtf_filter}, protection={_enable_protection}, prealert={_allow_intraday_prealert}, "
-        f"macro_cycle={_enable_macro_cycle_alerts}, persist={should_persist}"
+        f"v8={_enable_v8_alerts}, macro_cycle={_enable_macro_cycle_alerts}, persist={should_persist}"
     )
     return get_notification_config()
 
@@ -277,8 +285,8 @@ async def scan_and_notify(
         4. Evaluates cross-symbol correlation (>= 3 symbols same direction in cycle / 4h).
         5. Dedups (memory + DB ledger) and formats/sends Telegram messages with charts.
     """
-    if not _notifications_enabled:
-        logger.info("Notifications disabled, skipping scan.")
+    if not _notifications_enabled or not _enable_v8_alerts:
+        logger.info("v8 notifications disabled, skipping scan.")
         return
 
     should_persist = (

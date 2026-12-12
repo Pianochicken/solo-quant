@@ -62,6 +62,7 @@ class NotificationSetting(Base):
     enable_mtf_filter = Column(Boolean, nullable=False, default=True)
     enable_protection = Column(Boolean, nullable=False, default=True)
     allow_intraday_prealert = Column(Boolean, nullable=False, default=False)
+    enable_v8_alerts = Column(Boolean, nullable=False, default=True)
     enable_macro_cycle_alerts = Column(Boolean, nullable=False, default=True)
     updated_at = Column(DateTime(timezone=True), nullable=False)
 
