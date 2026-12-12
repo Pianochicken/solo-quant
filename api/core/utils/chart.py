@@ -10,19 +10,15 @@ Produces a TradingView-style 168-hour (1-week) candlestick PNG with:
   • No candlestick edge lines, no legend, no volume panel
 """
 
+import gc
 import os
 import warnings
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
 import matplotlib.ticker as mticker
-import matplotlib.dates as mdates
 import numpy as np
 import pandas as pd
-from matplotlib.collections import PatchCollection
-from matplotlib.patches import FancyArrow
-from pathlib import Path
 
 warnings.filterwarnings("ignore")
 
@@ -196,65 +192,69 @@ def generate_candlestick_chart(
 
     # ── Figure setup ──────────────────────────────────────────────────────────
     fig, ax = plt.subplots(figsize=(14, 6))
-    fig.patch.set_facecolor(BG)
-    ax.set_facecolor(PANEL_BG)
+    try:
+        fig.patch.set_facecolor(BG)
+        ax.set_facecolor(PANEL_BG)
 
-    # ── Draw candlesticks ─────────────────────────────────────────────────────
-    _draw_candles(ax, df)
+        # ── Draw candlesticks ─────────────────────────────────────────────────
+        _draw_candles(ax, df)
 
-    # ── EMA lines ─────────────────────────────────────────────────────────────
-    ax.plot(x, df["EMA50"].values,  color=EMA50_COL,  linewidth=0.9,
-            label="EMA50", zorder=3)
-    ax.plot(x, df["EMA200"].values, color=EMA200_COL, linewidth=0.9,
-            label="EMA200", zorder=3)
+        # ── EMA lines ─────────────────────────────────────────────────────────
+        ax.plot(x, df["EMA50"].values,  color=EMA50_COL,  linewidth=0.9,
+                label="EMA50", zorder=3)
+        ax.plot(x, df["EMA200"].values, color=EMA200_COL, linewidth=0.9,
+                label="EMA200", zorder=3)
 
-    # ── Signal markers (one scatter call per colour group) ───────────────────
-    for color, (xs, ys, mchar) in color_map.items():
-        ax.scatter(xs, ys, marker=mchar, color=color,
-                   s=80, zorder=5, linewidths=0)
+        # ── Signal markers (one scatter call per colour group) ────────────────
+        for color, (xs, ys, mchar) in color_map.items():
+            ax.scatter(xs, ys, marker=mchar, color=color,
+                       s=80, zorder=5, linewidths=0)
 
-    # ── Latest price tag ──────────────────────────────────────────────────────
-    latest_close = df["Close"].iloc[-1]
-    last_color = UP_CANDLE if df["Close"].iloc[-1] >= df["Open"].iloc[-1] else DOWN_CANDLE
-    _price_label(ax, latest_close, last_color)
+        # ── Latest price tag ──────────────────────────────────────────────────
+        latest_close = df["Close"].iloc[-1]
+        last_color = UP_CANDLE if df["Close"].iloc[-1] >= df["Open"].iloc[-1] else DOWN_CANDLE
+        _price_label(ax, latest_close, last_color)
 
-    # ── Axes styling ──────────────────────────────────────────────────────────
-    ax.set_xlim(-1, len(df))
-    ax.tick_params(colors=TEXT, labelsize=8)
-    for spine in ax.spines.values():
-        spine.set_edgecolor(GRID)
+        # ── Axes styling ──────────────────────────────────────────────────────
+        ax.set_xlim(-1, len(df))
+        ax.tick_params(colors=TEXT, labelsize=8)
+        for spine in ax.spines.values():
+            spine.set_edgecolor(GRID)
 
-    # Left Y-axis
-    ax.yaxis.set_label_position("left")
-    ax.yaxis.tick_left()
-    ax.tick_params(axis="y", left=True, right=False, labelright=False, colors=TEXT)
-    ax.yaxis.set_major_formatter(mticker.FuncFormatter(_format_price))
+        # Left Y-axis
+        ax.yaxis.set_label_position("left")
+        ax.yaxis.tick_left()
+        ax.tick_params(axis="y", left=True, right=False, labelright=False, colors=TEXT)
+        ax.yaxis.set_major_formatter(mticker.FuncFormatter(_format_price))
 
-    # Right Y-axis (twin)
-    ax2 = ax.twinx()
-    ax2.set_facecolor(PANEL_BG)
-    ax2.set_ylim(ax.get_ylim())
-    ax2.yaxis.set_major_formatter(mticker.FuncFormatter(_format_price))
-    ax2.tick_params(colors=TEXT, labelsize=8)
-    for spine in ax2.spines.values():
-        spine.set_edgecolor(GRID)
+        # Right Y-axis (twin)
+        ax2 = ax.twinx()
+        ax2.set_facecolor(PANEL_BG)
+        ax2.set_ylim(ax.get_ylim())
+        ax2.yaxis.set_major_formatter(mticker.FuncFormatter(_format_price))
+        ax2.tick_params(colors=TEXT, labelsize=8)
+        for spine in ax2.spines.values():
+            spine.set_edgecolor(GRID)
 
-    # Grid
-    ax.grid(axis="both", color=GRID, linestyle="--", linewidth=0.4, zorder=0)
+        # Grid
+        ax.grid(axis="both", color=GRID, linestyle="--", linewidth=0.4, zorder=0)
 
-    # X-axis ticks
-    _format_xticks(df, ax, timeframe=timeframe)
+        # X-axis ticks
+        _format_xticks(df, ax, timeframe=timeframe)
 
-    # Title (top-left, subtle)
-    tf_upper = timeframe.upper()
-    ax.set_title(
-        f"{symbol}  ·  {tf_upper}  ·  {len(df)} candles  ·  EMA50 / EMA200 {tz_label}",
-        loc="left", color=TEXT, fontsize=9, pad=8,
-    )
+        # Title (top-left, subtle)
+        tf_upper = timeframe.upper()
+        ax.set_title(
+            f"{symbol}  ·  {tf_upper}  ·  {len(df)} candles  ·  EMA50 / EMA200 {tz_label}",
+            loc="left", color=TEXT, fontsize=9, pad=8,
+        )
 
-    # ── Save ──────────────────────────────────────────────────────────────────
-    plt.tight_layout(pad=1.0)
-    fig.savefig(output_path, dpi=150, bbox_inches="tight",
-                facecolor=BG, edgecolor="none")
-    plt.close(fig)
+        # ── Save ──────────────────────────────────────────────────────────────
+        plt.tight_layout(pad=1.0)
+        fig.savefig(output_path, dpi=150, bbox_inches="tight",
+                    facecolor=BG, edgecolor="none")
+    finally:
+        fig.clf()
+        plt.close(fig)
+        gc.collect()
     return os.path.abspath(output_path)

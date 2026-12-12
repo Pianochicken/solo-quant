@@ -14,8 +14,9 @@ RUN pip install --no-cache-dir -r requirements.txt fastapi uvicorn pydantic
 # In the docker-compose, the context is the root directory
 COPY api ./api
 
-# Allow Python to find the api module
+# Allow Python to find the api module and limit glibc malloc arena bloat
 ENV PYTHONPATH=/app
+ENV MALLOC_ARENA_MAX=2
 
 EXPOSE 8000
 

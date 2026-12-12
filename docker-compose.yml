@@ -31,6 +31,7 @@ services:
       - .:/app
     environment:
       - PYTHONUNBUFFERED=1
+      - MALLOC_ARENA_MAX=2
       - TZ=Asia/Taipei
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-quant_user}:${POSTGRES_PASSWORD:-quant_password}@db:5432/${POSTGRES_DB:-quant_db}}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}

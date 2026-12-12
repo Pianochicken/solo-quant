@@ -14,6 +14,22 @@ from api.db import crud
 
 logger = logging.getLogger(__name__)
 
+
+def _wrap_load_markets_threadsafe(exchange: Any, lock: threading.Lock) -> None:
+    """Serialize CCXT load_markets() calls per exchange to prevent parallel duplicate allocations."""
+    orig_load = exchange.load_markets
+
+    def _safe_load_markets(reload: bool = False, params: Optional[Dict] = None):
+        if getattr(exchange, "markets", None) and not reload:
+            return exchange.markets
+        with lock:
+            if getattr(exchange, "markets", None) and not reload:
+                return exchange.markets
+            return orig_load(reload=reload, params=params or {})
+
+    exchange.load_markets = _safe_load_markets
+
+
 class DataFetcher:
     """
     SoloQuant Data Handler with PostgreSQL Integration (Aggregator Edition).
@@ -22,16 +38,22 @@ class DataFetcher:
         self.okx = ccxt.okx({
             'options': {
                 'defaultType': 'swap',
+                'fetchMarkets': {'types': ['swap']},
             }
         })
         self.binance = ccxt.binance({
             'options': {
                 'defaultType': 'future',
+                'fetchMarkets': {'types': ['linear']},
             }
         })
-        # Increase HTTPAdapter connection pool to prevent urllib3 connection discarding warnings during parallel calls
+        self._okx_markets_lock = threading.Lock()
+        self._binance_markets_lock = threading.Lock()
+        _wrap_load_markets_threadsafe(self.okx, self._okx_markets_lock)
+        _wrap_load_markets_threadsafe(self.binance, self._binance_markets_lock)
+        # Right-size HTTPAdapter connection pool (4 overview altcoins * 8 inner workers = 32 concurrent calls)
         from requests.adapters import HTTPAdapter
-        adapter = HTTPAdapter(pool_connections=50, pool_maxsize=50)
+        adapter = HTTPAdapter(pool_connections=40, pool_maxsize=40)
         if hasattr(self.okx, 'session'):
             self.okx.session.mount('https://', adapter)
             self.okx.session.mount('http://', adapter)
@@ -855,7 +877,9 @@ class DataFetcher:
     def fetch_order_book_depth(self, symbol: str, limit: int = 400) -> Dict:
         """ Orderbook is live snapshot logic, untouched and un-stored. """
         try:
-            orderbook = self.exchange.fetch_order_book(symbol, limit=limit)
+            base_asset = symbol.split('/')[0] if '/' in symbol else symbol.split('-')[0]
+            ob_symbol = symbol if (':' in symbol or '-SWAP' in symbol) else f"{base_asset}/USDT:USDT"
+            orderbook = self.exchange.fetch_order_book(ob_symbol, limit=limit)
             return {
                 "bids": orderbook['bids'],
                 "asks": orderbook['asks'],

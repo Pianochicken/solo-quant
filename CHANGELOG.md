@@ -3,6 +3,18 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-12] v0.9.3 - API Container Memory Reduction (Narrow CCXT Markets, Arena Cap & GC Hygiene)
+- **Narrowed CCXT Market Loading & Singleflight Deduplication (`api/core/fetcher.py`)**:
+  - Restricted `ccxt.okx` (`fetchMarkets: {'types': ['swap']}`, `5,100 -> 564` markets) and `ccxt.binance` (`fetchMarkets: {'types': ['linear']}`, `4,763 -> 965` markets) so spot/options/margin metadata are never loaded into RAM.
+  - Added `_wrap_load_markets_threadsafe()` double-checked locking per exchange instance to prevent concurrent worker threads from duplicating `load_markets()` allocations, right-sized `HTTPAdapter` pools (`40/40`), and normalized spot-style orderbook symbols (`BTC/USDT` -> `BTC/USDT:USDT`) in `fetch_order_book_depth()`.
+- **Matplotlib Figure & Container Heap Hygiene (`api/core/utils/chart.py`, `api/main.py`, `docker-compose.yml`, `api/Dockerfile`)**:
+  - Wrapped `generate_candlestick_chart()` plotting/saving inside `try/finally` (`fig.clf()`, `plt.close(fig)`, `gc.collect()`) and pruned unused matplotlib imports so chart generation leaks zero figure buffers even on errors.
+  - Set `MALLOC_ARENA_MAX=2` across `docker-compose.yml` and `api/Dockerfile`, trimmed inner `_compute_market_data_payload()` `ThreadPoolExecutor` workers (`12 -> 8`), and added cross-platform `_reclaim_memory()` (`gc.collect()` + glibc `malloc_trim(0)` on Linux) in `clear_cache()` and `_compute_and_cache_market_overview()` `finally:`.
+- **Verification (`api/tests/test_memory_hygiene.py`)**:
+  - Added 4 offline tests covering narrowed CCXT `fetchMarkets` + orderbook symbol normalization, thread-safe singleflight `load_markets()`, matplotlib `try/finally` cleanup on success/exception, and `_reclaim_memory()`.
+  - Full `pytest api/tests/ -v` (`solo-quant-api`): **`149 passed, 0 failed, 0 skipped`** (`23.55s`, `0` warnings inside `api/`).
+  - Live `solo-quant-api` memory footprint after pre-warm + live `4h`/`1d macro_cycle` requests: Docker `MemUsage` dropped **`932.6 MiB` -> `260.6 MiB`** (**-72.1%**), PID 1 `VmRSS` **`1,021,972 kB` -> `338,104 kB`**, PID 1 `VmPeak` **`8,611,992 kB` -> `2,641,244 kB`**, with zero `Connection pool is full` warnings in startup logs.
+
 ## [2026-12-12] v0.9.2 - Backend Short-TTL Market Response Cache & Pre-Serialized HTTP JSON
 - **Short-TTL, Bounded-LRU, Singleflight Response Cache (`api/main.py`)**:
   - Added thread-safe bounded LRU cache (`_market_data_cache`, max `24` entries) and per-key singleflight locks (`_get_market_data_lock`) inside `_get_market_data_impl()` using tiered TTLs (`10.0s` intraday `15m`/`1h`/`4h`, `30.0s` daily/weekly `1d`/`1w` or `macro_cycle`), strictly bypassed when `allow_live_btc_cache=False`, `include_orderbook=True`, `btc_macro_regime`/`btc_macro_history` is supplied, or `price` is empty (keeping backtests, Telegram scanners, and overview pre-warmer computations strictly isolated).

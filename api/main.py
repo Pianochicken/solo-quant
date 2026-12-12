@@ -1,4 +1,6 @@
 import asyncio
+import ctypes
+import gc
 import hmac
 import json
 import logging
@@ -290,6 +292,26 @@ def get_fetcher() -> DataFetcher:
         _fetcher_instance = DataFetcher()
     return _fetcher_instance
 
+
+_glibc_malloc_trim = None
+try:
+    _libc = ctypes.CDLL("libc.so.6")
+    _libc.malloc_trim.argtypes = [ctypes.c_size_t]
+    _libc.malloc_trim.restype = ctypes.c_int
+    _glibc_malloc_trim = _libc.malloc_trim
+except Exception:
+    _glibc_malloc_trim = None
+
+
+def _reclaim_memory() -> None:
+    """Run Python GC and trim glibc arenas back to the OS on Linux containers."""
+    gc.collect()
+    if _glibc_malloc_trim is not None:
+        try:
+            _glibc_malloc_trim(0)
+        except Exception:
+            pass
+
 @app.get("/")
 def read_root():
     return {"status": "SoloQuant API is running 🚀"}
@@ -322,6 +344,7 @@ def clear_cache():
     with _market_data_locks_guard:
         _market_data_locks.clear()
     _market_overview_cache = {"timestamp": 0.0, "data": []}
+    _reclaim_memory()
     return {"status": "success", "message": "Fetcher re-initialized and cache cleared successfully"}
 
 # --- Notification Config Endpoints ---
@@ -720,7 +743,7 @@ def _compute_market_data_payload(
         fetch_limit = min(limit, 1500) if limit > 1500 else (limit if limit <= 100 else max(limit, 1000))
         daily_limit = min(limit, 1500) if limit > 1500 else (limit if limit <= 100 else max(limit, 1200))
         same_as_daily = (indicator_period == '1D')
-        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             future_data = pool.submit(fetcher.fetch_market_data, formatted_symbol, timeframe, limit)
             future_ob = pool.submit(fetcher.fetch_order_book_depth, formatted_symbol, limit=400) if include_orderbook else None
             
@@ -1403,6 +1426,7 @@ def _compute_and_cache_market_overview() -> List[Dict]:
         raise HTTPException(status_code=500, detail=f"Market overview failed: {str(e)}")
     finally:
         _overview_lock.release()
+        _reclaim_memory()
 
 async def _background_refresh_market_overview():
     """Background pre-warming task run by APScheduler every 30s."""
