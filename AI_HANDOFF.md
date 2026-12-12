@@ -138,8 +138,9 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 ## 4. Current Development Focus (The "Next")
 ### Goal: Quantitative Research & Optional Feature Expansion (All 3 Reliability & Security Stages Completed ✅)
 
-**Context**: Solo-Quant is at **v0.9.4** (**Dual-Mode Terminal + 4-Layer Performance + Short-TTL Market Response Cache + Memory Hygiene + Clean Signal-Only Codebase + Persistent Notification/Security + Minimalist 3-Color Macro UX + Persistent Prefs & Spot Overheat History**):
-- **Legacy Grid Dead Code Removal (`v0.9.4`)**: Deleted retired `grid_bot.py` / `backtester.py` / `strategy.py` / `execution.py` / `debug_backtest_logic.py`, removed unauthenticated `/quant/grid/*`, `/quant/backtest`, `/quant/smart-params/*` endpoints and module-level `ExecutionHandler`, and stripped dead Grid API helpers & `gridLines` props from `web/` (`150 passed` backend tests, `next build` clean, all 3 containers `(healthy)`).
+**Context**: Solo-Quant is at **v0.9.5** (**Dual-Mode Terminal + 4-Layer Performance + Short-TTL Market Response Cache + Memory Hygiene + Clean Signal-Only Codebase + Zero-Warning Tests + Persistent Notification/Security + Minimalist 3-Color Macro UX + Persistent Prefs & Spot Overheat History**):
+- **Zero-Warning Pytest & Legacy Script Cleanup (`v0.9.5`)**: Fixed the remaining `Pandas4Warning` in `scripts/run_macro_cycle_v16_experiments.py` using dtype-safe `np.where(..., bool)` and deleted 3 obsolete Grid Bot manual scripts under `scripts/tests/` (`150 passed, 0 warnings` in `24.12s`).
+- **Legacy Grid Dead Code Removal (`v0.9.4`)**: Deleted retired `grid_bot.py` / `backtester.py` / `strategy.py` / `execution.py` / `debug_backtest_logic.py`, removed unauthenticated `/quant/grid/*`, `/quant/backtest`, `/quant/smart-params/*` endpoints and module-level `ExecutionHandler`, and stripped dead Grid API helpers & `gridLines` props from `web/`.
 - **API Memory Reduction (`v0.9.3`)**: Narrowed CCXT `fetchMarkets` (`okx` `swap`, `binance` `linear`) + singleflight `load_markets()` lock, matplotlib `try/finally` + GC cleanup, `MALLOC_ARENA_MAX=2`, and periodic `malloc_trim(0)` heap reclamation — cutting `solo-quant-api` memory usage **`932.6 MiB -> 260.6 MiB`** (**-72.1%**).
 - **Backend Short-TTL Market Response Cache (`v0.9.2`)**: Added bounded-LRU singleflight caching (`10s` intraday / `30s` daily & macro_cycle, max `24` entries) + pre-serialized JSON bytes on `GET /market/{symbol}` (`X-Cache: HIT | MISS | BYPASS`, cleared on `POST /clear-cache`), dropping live warm `4h` latency to `6.47ms` and `1d` to `8.61ms`.
 - **Persistent Terminal Prefs & Spot Overheat History (`v0.9.1`)**: Added SSR-safe `localStorage` view preference persistence (`symbol`, `strategyMode`, `timeframe`, `lastLegacyTf`) in `web/app/page.tsx` and surfaced independent `SPOT_EUPHORIA_WARN` / `SPOT_EUPHORIA_SELL` events in `大週期進出場紀錄 (1D)` with local timezone shifting in `shiftMarketDataTimes()`.
@@ -167,13 +168,12 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
   - Stage 1 (`v0.8.5`): Telegram Notifier Resilience, Metadata Title, Stale-Data Indicator & Dead UI Cleanup
   - Stage 2 (`v0.8.6`): PostgreSQL Notification Persistence, Restart-Safe Dedup & Causal Live Signal Forward-Test Ledger
   - Stage 3 (`v0.8.7`): Cloud Security (`CORS_ORIGINS`, `X-API-Key`), `127.0.0.1:5432` DB Binding, Container Healthchecks, Next.js Standalone (`209MB`), & `pg_dump` Backup Script
-- Phase I (`v0.8.9`–`v0.9.4` ✅): Decoupled 3-Color Minimalist Macro Chart, Plain Action Verdict & `✓`/`✗` Checklist UI, Independent Spot Overheat Alerts (`SPOT_EUPHORIA_WARN` / `SPOT_EUPHORIA_SELL` + Frontend Signal History), Independent `enable_v8_alerts` Quiet Macro Notification Toggle, Persistent Terminal View Preferences (`localStorage`), Short-TTL Pre-Serialized Backend Market Response Cache (`<10ms` live hits), API Container Memory Hygiene (`932.6 MiB -> 260.6 MiB`), and Full Legacy Grid Bot Dead Code Removal
+- Phase I (`v0.8.9`–`v0.9.5` ✅): Decoupled 3-Color Minimalist Macro Chart, Plain Action Verdict & `✓`/`✗` Checklist UI, Independent Spot Overheat Alerts (`SPOT_EUPHORIA_WARN` / `SPOT_EUPHORIA_SELL` + Frontend Signal History), Independent `enable_v8_alerts` Quiet Macro Notification Toggle, Persistent Terminal View Preferences (`localStorage`), Short-TTL Pre-Serialized Backend Market Response Cache (`<10ms` live hits), API Container Memory Hygiene (`932.6 MiB -> 260.6 MiB`), Full Legacy Grid Bot Dead Code & Script Cleanup, and Zero-Warning Test Suite (`150 passed, 0 warnings`)
 
-### 4.2 Next Goals (Incremental Improvements & Research)
+### 4.2 Next Goals (Optional Research)
 1. **Macro Cycle Phase 1.7 Calibration (Roadmap #6, Optional)**: Walk-Forward ablation testing whether `BEAR_BOTTOM_V16` entry qualification should tighten `dd_180` / Mayer filters to reduce mid-cycle false positives while preserving OOS MAR.
-2. **Fix Remaining Pytest Warning (Roadmap #7)**: Clean up `Pandas4Warning` in `scripts/run_macro_cycle_v16_experiments.py:446` (`fillna(False).astype(bool)`).
-3. **Portfolio-Level 5-Asset Backtest & Orderbook Snapshots (Optional Research)**: Cross-asset equal-weight / volatility-targeted simulation on `Cycle_P_v16_1d` and periodic depth snapshot ingestion.
-4. **Real-Time Live Ledger Monitoring**: Accumulate live PostgreSQL `notified_signals` forward-test outcomes across v8 (`1h/4h`) and 1D Macro Cycle and evaluate forward vs backtest expectancy.
+2. **Portfolio-Level 5-Asset Backtest & Orderbook Snapshots (Optional Research)**: Cross-asset equal-weight / volatility-targeted simulation on `Cycle_P_v16_1d` and periodic depth snapshot ingestion.
+3. **Real-Time Live Ledger Monitoring**: Accumulate live PostgreSQL `notified_signals` forward-test outcomes across v8 (`1h/4h`) and 1D Macro Cycle and evaluate forward vs backtest expectancy.
 
 ---
 
@@ -182,13 +182,12 @@ To prevent regressions, **ALL future AI Agents MUST adhere to these rules**:
 
 「請扮演一位資深的全端工程師及量化系統研究員。請先閱讀 `SKILL.md` 與 `AI_HANDOFF.md` 以了解專案架構、核心理念與避坑規則。
 
-目前系統位於 **Solo-Quant v0.9.4**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6、四層效能優化、後端短 TTL＋預序列化 `/market/{symbol}` 回應快取（熱查詢 `<10ms`）、`solo-quant-api` 容器記憶體瘦身（`932.6 MiB -> 260.6 MiB`）、網格死碼與未認證舊路由全面清除、PostgreSQL 通知持久化／實盤前向帳本、Stage 3 上雲部署與安全加固、極簡三色大週期視覺區間＋白話行動建議與透明檢查清單＋獨立現貨大熱警戒推播、獨立靜音 v8 短波段通知的 `enable_v8_alerts` 開關、以及終端視角 `localStorage` 偏好記憶與大週期現貨過熱歷史清單整合；後端 `150 passed`、前端 `tsc` / `next build` 與三容器健康檢查皆通過）。
+目前系統位於 **Solo-Quant v0.9.5**（已完成 Dual-Mode `legacy_v8` + `macro_cycle` v1.6、四層效能優化、後端短 TTL＋預序列化 `/market/{symbol}` 回應快取（熱查詢 `<10ms`）、`solo-quant-api` 容器記憶體瘦身（`932.6 MiB -> 260.6 MiB`）、網格死碼與舊測試腳本全面清除、PostgreSQL 通知持久化／實盤前向帳本、Stage 3 上雲部署與安全加固、極簡三色大週期視覺區間＋白話行動建議與透明檢查清單＋獨立現貨大熱警戒推播、獨立靜音 v8 短波段通知的 `enable_v8_alerts` 開關、以及終端視角 `localStorage` 偏好記憶與大週期現貨過熱歷史清單整合；後端 **`150 passed, 0 warnings`**、前端 `tsc` / `next build` 與三容器健康檢查皆通過）。
 
 **任務方向（依需求選擇推進）**
-1. **研究／細節掃尾（Roadmap #6 & #7）**：
-   - 修正 [run_macro_cycle_v16_experiments.py](file:///Users/huangjunyou/Documents/Coding/solo-quant/scripts/run_macro_cycle_v16_experiments.py#L446) 最後一筆 `Pandas4Warning`（`Roadmap #7`，讓 pytest 完全 `0 warnings`）。
+1. **研究延伸（Optional）**：
    - 選擇性進行 **Phase 1.7 Calibration**（`Option B` Walk-Forward 實驗：驗證是否收緊 `BEAR_BOTTOM_V16` 低估區門檻以減少熊市左側雜訊）。
-2. **研究延伸**：建立 5 幣種投資組合層級回測（Equal-Weight / 波動率目標配置 on `Cycle_P_v16_1d`）或定期記錄盤口深度快照（Orderbook Snapshots）。
-3. **遵循開發鐵則**：零未來函數、嚴守 `strategy_mode="legacy_v8"`、`lsur_source="lsur"`、`allow_live_btc_cache=False` 隔離、以及測試與實盤 DB 分離原則；修改 `web/` 後務必重建 `nextjs` 容器。」
+   - 建立 5 幣種投資組合層級回測（Equal-Weight / 波動率目標配置 on `Cycle_P_v16_1d`）或定期記錄盤口深度快照（Orderbook Snapshots）。
+2. **遵循開發鐵則**：零未來函數、嚴守 `strategy_mode="legacy_v8"`、`lsur_source="lsur"`、`allow_live_btc_cache=False` 隔離、以及測試與實盤 DB 分離原則；修改 `web/` 後務必重建 `nextjs` 容器。」
 
 

@@ -3,6 +3,14 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-12] v0.9.5 - Zero-Warning Pytest Suite & Legacy Test Script Cleanup
+- **Pandas 4 Compatibility Fix (`scripts/run_macro_cycle_v16_experiments.py`)**:
+  - Replaced `df["has_deriv"].fillna(False).astype(bool)` at line 446 with dtype-safe `pd.Series(np.where(df["has_deriv"].notna(), df["has_deriv"], False), index=df.index, dtype=bool)`, eliminating the final `Pandas4Warning` while keeping zero `bfill`/`inplace` compliance.
+- **Legacy Grid Test Scripts Deleted (`scripts/tests/`)**:
+  - Removed 3 unmaintained legacy Grid Bot manual test scripts referencing deleted modules/routes: `scripts/tests/test_grid_bot_sentiment.py`, `scripts/tests/test_backtest_with_sentiment.py`, and `scripts/tests/test_smart_params.py`.
+- **Verification**:
+  - `pytest api/tests/ -v` (`solo-quant-api`): **`150 passed, 0 failed, 0 skipped, 0 warnings`** (`24.12s`).
+
 ## [2026-12-12] v0.9.4 - Legacy Grid Bot Backend & Frontend Dead Code Removal
 - **Retired Backend Modules & Unauthenticated Endpoints Removed (`api/main.py`, deleted legacy files)**:
   - Deleted retired Grid Bot backend & debug modules: `api/quant/grid_bot.py`, `api/quant/backtester.py`, `api/quant/strategy.py`, `api/core/execution.py`, and `scripts/debug/debug_backtest_logic.py`.

@@ -443,7 +443,11 @@ def evaluate_cycle_v16_features_1d(df_1d: pd.DataFrame) -> pd.DataFrame:
         else pd.Series(np.nan, index=df.index)
     )
     has_deriv = (
-        df["has_deriv"].fillna(False).astype(bool)
+        pd.Series(
+            np.where(df["has_deriv"].notna(), df["has_deriv"], False),
+            index=df.index,
+            dtype=bool,
+        )
         if "has_deriv" in df.columns
         else (coin_oi_pos.notna() | taker_ratio_col.notna() | lsur_z_90d.notna() | funding_daily.notna())
     )
