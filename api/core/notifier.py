@@ -450,6 +450,8 @@ def format_macro_cycle_message(
         "REGIONAL_BOTTOM_V16": ("💎🟢", "牛市回調底部接回"),
         "STAGE2_IGNITION_V16": ("🚀🟢", "Stage-2 主升浪啟動"),
         "EUPHORIA_TOP_V16": ("🔥🟠", "牛市高檔過熱逃頂"),
+        "SPOT_EUPHORIA_WARN": ("🔥🟠", "現貨高檔大熱警戒（準備分批賣出）"),
+        "SPOT_EUPHORIA_SELL": ("🔔🟠", "現貨大熱轉弱賣出訊號（右側逃頂）"),
         "REGIME_BEAR_EXIT_V16": ("🛡️🔴", "趨勢破位轉熊離場"),
         "BASE_INVALIDATION_V16": ("⚠️🔴", "建倉初期結構止損"),
     }
@@ -504,6 +506,20 @@ def format_macro_cycle_message(
             "• 建議現貨 / 低槓桿名目配置: 0.95x（僅做多・無短線窄停利）\n"
             f"{stop_line}\n"
             "• 抱單防護: 只要波段浮盈達 <b>+25%</b> 即自動解除 Base Stop，改為全程抱單至「過熱逃頂」或「轉熊防禦」離場。"
+        )
+    elif cycle_event == "SPOT_EUPHORIA_WARN":
+        th_v = signal.get("euphoria_threshold")
+        th_s = f"{th_v:.2f}x" if isinstance(th_v, (int, float)) else "動態門檻"
+        lines.append(
+            "\n📌 <b>現貨持倉操作提醒</b>（獨立大熱監測・不依賴模擬倉位）:\n"
+            f"• 市場估值已達高檔大熱警戒（Mayer {mayer_str} ≥ {th_s} 且 RSI 過熱），可開始視風險承受度分批減碼。\n"
+            "• 後續若日線收盤同時跌破 <b>EMA20</b> 與 <b>近 20 日低點</b>，系統將再送出明確右側轉弱賣出訊號。"
+        )
+    elif cycle_event == "SPOT_EUPHORIA_SELL":
+        lines.append(
+            "\n📌 <b>現貨持倉操作提醒</b>（獨立大熱右側逃頂）:\n"
+            "• 近 30 日曾進入高檔大熱區，且本日 1D 收盤已確認跌破 <b>EMA20</b> 與 <b>近 20 日低點</b>。\n"
+            "• 建議現貨／長線多單依右側紀律鎖定牛市利潤、大幅減倉或離場觀望。"
         )
     else:
         pnl_pct = signal.get("realized_pnl_pct")

@@ -3,6 +3,35 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-12] v0.8.9 - Minimalist 3-Color Macro Chart, Action Verdict Checklist & Independent Spot Overheat Alerts
+- **Plain Action Guidance, Transparent Criteria Checklist & Spot Overheat Engine (`api/core/macro_cycle.py`)**:
+  - Added `_build_action_guidance_and_checklist()` returning `action_code` (`WAIT` | `WATCH` | `HOLD_BUY` | `PREPARE_SELL`), plain-Chinese `action_label`, `spot_holder_note`, and a 5-row transparent `criteria_checklist` (showing live Mayer, RSI, `EMA20`, `EMA50`, and `EMA200` values vs exact thresholds) inside `macro_cycle_state`.
+  - Added strictly causal `_build_spot_overheat_events()` emitting `SPOT_EUPHORIA_WARN` (entering overheat threshold) and `SPOT_EUPHORIA_SELL` (breaking `EMA20` + 20D low within 30d of overheat) independently of simulated position state (`FLAT` or `LONG`), suppressing duplicates when strategy `EUPHORIA_TOP_V16` fires on the same bar. Phase 1.6 `markers` and backtest PnL remain 100% unchanged.
+- **Telegram Spot Holder Alerts (`api/core/notifier.py`, `api/core/signal_scanner.py`)**:
+  - Updated `format_macro_cycle_message()` with `SPOT_EUPHORIA_WARN` and `SPOT_EUPHORIA_SELL` headers and `📌 現貨持倉操作提醒` instructions.
+  - Updated `scan_macro_cycle_and_notify()` to monitor both strategy `lsur_markers` and independent `spot_overheat_events` under closed-candle confirmation and PostgreSQL dedup.
+- **Minimalist 3-Color Chart & Checklist UI (`web/lib/api.ts`, `web/components/AdvancedChart.tsx`, `web/components/SentimentPanel.tsx`)**:
+  - Removed red `bear_regime` background painting in `AdvancedChart.tsx` and unified green value bands so the 1D chart keeps a clean black canvas ~75–85% of the time, highlighting only 3 clear states: Purple (`低檔超跌觀察`), Green (`止跌築底觀察` / `牛市回調觀察`), and Orange (`高檔大熱・準備賣出`).
+  - Upgraded `SentimentPanel.tsx` Macro Cycle card with plain-Chinese action headlines (`⏸️ 觀望` / `👀 值得觀察` / `🟢 買入續抱` / `🟠 準備賣出`), spot-holder recommendations, 4-step action strip, and the 5-item `✓`/`✗` `系統評估依據（透明檢查清單）`.
+- **Verification**:
+  - Added `test_spot_overheat_alerts_and_action_checklist_independent_of_position()` in `api/tests/test_macro_cycle_production.py`; full `pytest api/tests/ -v` (`solo-quant-api`): **`140 passed, 0 failed, 0 skipped`**.
+  - `cd web && ./node_modules/.bin/tsc --noEmit && npm run build`: exited `0`, rebuilt `nextjs` and restarted `fastapi` with all 3 containers `(healthy)`.
+
+## [2026-12-05] v0.8.8 - Macro Cycle 4-Stage Visual Risk Zones & Bottoming Clarity (Option A)
+- **Decoupled 4-Stage Bear Bottoming & Defense Zones (`api/core/macro_cycle.py`)**:
+  - Preserved **100% bit-for-bit parity** on all Phase 1.6 (`Cycle_P_v16_1d`) trade signals, `bear_left_active_v16` arming state, and backtest metrics (`test_macro_cycle_parity_with_phase16_prototype` PASS).
+  - Decoupled chart background `macro_cycle_zones` and `macro_cycle_state` from the internal 90-day sticky `bear_left_active_v16` arming flag across strictly causal indicators:
+    - **`bear_regime` (`🛡️ 空頭主跌防禦區`, red)**: Restored priority during active bear downtrends (`regime_bear_exit_v16` or `close < EMA50 & EMA20 < EMA50` with `close < EMA200` or falling `EMA50`), preventing green undervaluation bands from swallowing crash regimes.
+    - **`bear_capitulation` (`🟣 極端恐慌深水區`, purple, real-time non-sticky)**: Fires strictly on active deep-discount oversold panic bars (`(Mayer <= clip(1 - 6*atr_pct_median60, 0.55, 0.78) OR DD180 >= clip(8*atr_pct_median60, 0.40, 0.65)) & RSI14 <= 32 & close < EMA200`, ~2%–5% of history).
+    - **`bear_value` (`🟢 築底止跌觀察區`, emerald)**: Narrowed to post-washout stabilization/basing (`bear_left_active_v16` AND `close >= EMA20` AND `close > 20D low` AND not `regime_bear_exit_v16` AND not full bull `close > EMA50 & EMA20 > EMA50 & close > EMA200` AND `Mayer <= 1.05`), shrinking green coverage on BTC/ETH/SOL from `46.9%–81.9%` down to `12.7%–19.3%`.
+    - Exposed `capitulation_mayer_threshold` and `left_zones.bear_capitulation_active` / `bear_left_armed_90d` in `macro_cycle_state` while maintaining backward compatibility for `_classify_zone()` and `_build_macro_cycle_zones()`.
+- **Frontend Chart Legend & 4-Stage Cycle Progress Strip (`web/lib/api.ts`, `web/components/AdvancedChart.tsx`, `web/components/SentimentPanel.tsx`)**:
+  - Added purple `bear_capitulation` (`rgba(168, 85, 247, 0.22)`) band and color-coded hovered zone pill badges in `AdvancedChart.tsx`.
+  - Upgraded `SentimentPanel.tsx` Macro Cycle card with a 4-stage visual progress bar (`① 主跌防禦 → ② 極端恐慌 → ③ 築底止跌 → ④ 右側建倉`), actionable next-gate readiness hints (e.g., exact `EMA20` reclaim level), and `恐慌 ≤ threshold` readout on the Mayer card.
+- **Verification**:
+  - Added `test_decoupled_visual_zones_distinguish_falling_knife_capitulation_and_basing()` in `api/tests/test_macro_cycle_production.py`; full `pytest api/tests/ -v` (`solo-quant-api`): **`139 passed, 0 failed, 0 skipped`** (`28.99s`, `0` warnings inside `api/`).
+  - `cd web && ./node_modules/.bin/tsc --noEmit && npm run build`: exited `0` (`4.9s`).
+
 ## [2026-12-04] v0.8.7 - Cloud Security & Deployment Hardening (Stage 3/3)
 - **FastAPI Security, Origin Whitelist & Healthcheck (`api/main.py`)**:
   - Replaced wildcard `"*"` CORS origin with environment-configurable `_parse_cors_origins()` (`CORS_ORIGINS`, defaulting to `http://localhost:3000,http://127.0.0.1:3000` and stripping wildcards).

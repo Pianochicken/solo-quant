@@ -2,7 +2,7 @@ export type StrategyMode = 'legacy_v8' | 'macro_cycle';
 
 export interface MacroCycleZonePoint {
     time: number;
-    zone: 'neutral' | 'bear_value' | 'regional_value' | 'euphoria_top' | 'bear_regime';
+    zone: 'neutral' | 'bear_capitulation' | 'bear_value' | 'regional_value' | 'euphoria_top' | 'bear_regime';
     mayer?: number | null;
     dd_180_pct?: number | null;
     dd_90_pct?: number | null;
@@ -22,6 +22,13 @@ export interface MacroCycleActivePosition {
     euphoria_armed: boolean;
 }
 
+export interface MacroCycleCriteriaItem {
+    key: string;
+    label: string;
+    detail: string;
+    passed: boolean;
+}
+
 export interface MacroCycleState {
     mode: 'macro_cycle';
     version: string;
@@ -31,8 +38,13 @@ export interface MacroCycleState {
     stage: string;
     stage_label: string;
     stage_description: string;
+    action_code?: 'WAIT' | 'WATCH' | 'HOLD_BUY' | 'PREPARE_SELL';
+    action_label?: string;
+    spot_holder_note?: string;
+    criteria_checklist?: MacroCycleCriteriaItem[];
     mayer_multiple?: number | null;
     euphoria_mayer_threshold?: number | null;
+    capitulation_mayer_threshold?: number | null;
     dd_180_pct?: number | null;
     dd_180_threshold_pct?: number | null;
     dd_90_pct?: number | null;
@@ -43,7 +55,9 @@ export interface MacroCycleState {
     ema50_rising?: boolean;
     ema200_rising?: boolean;
     left_zones?: {
+        bear_capitulation_active?: boolean;
         bear_value_active: boolean;
+        bear_left_armed_90d?: boolean;
         regional_value_active: boolean;
         euphoria_overheated_active: boolean;
         bear_regime_active: boolean;

@@ -553,18 +553,24 @@ async def scan_macro_cycle_and_notify(
             markers = indicators.get("lsur_markers", [])
             price_data = result.get("data", {}).get("price", [])
             macro_state = indicators.get("macro_cycle_state")
+            spot_events = (
+                macro_state.get("spot_overheat_events", [])
+                if isinstance(macro_state, dict)
+                else []
+            )
+            combined_events = list(markers) + list(spot_events)
 
-            if not markers or not price_data:
+            if not combined_events or not price_data:
                 logger.info(f"  {symbol} (1d macro_cycle): no markers or price data found, skipping.")
                 continue
 
             latest_candle_time = int(price_data[-1]["time"])
             now_sec = time.time()
             is_last_unclosed = (now_sec < latest_candle_time + 86400)
-            recent_markers = [m for m in markers if int(m["time"]) >= (now_sec - recency_window_sec)]
+            recent_markers = [m for m in combined_events if int(m["time"]) >= (now_sec - recency_window_sec)]
 
             if not recent_markers:
-                logger.info(f"  {symbol} (1d macro_cycle): {len(markers)} total markers, 0 within 48h window.")
+                logger.info(f"  {symbol} (1d macro_cycle): {len(combined_events)} total events, 0 within 48h window.")
                 continue
 
             if cache_key not in _notified_macro_cycle_keys:

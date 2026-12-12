@@ -589,6 +589,41 @@ def evaluate_macro_cycle_features_1d(
     df["euphoria_price_30d_v16"] = euphoria_price_30d_v16.to_numpy(dtype=bool)
     df["euphoria_breakdown_right_v16"] = euphoria_breakdown_right_v16.to_numpy(dtype=bool)
     df["regime_bear_exit_v16"] = regime_bear_exit_v16.to_numpy(dtype=bool)
+
+    # --- Decoupled Visual Risk Zones & Stage Classification (strictly causal) ---
+    cap_mayer_thresh = pd.Series(np.clip(1.0 - 6.0 * atr_pct_median60, 0.55, 0.78), index=df.index)
+    cap_dd_thresh = pd.Series(np.clip(8.0 * atr_pct_median60, 0.40, 0.65), index=df.index)
+    zone_bear_capitulation = (
+        ((mayer <= cap_mayer_thresh) | (dd_180_pct >= cap_dd_thresh))
+        & (rsi14 <= 32.0)
+        & (close < ema200_pos)
+    ).fillna(False)
+
+    already_bull = ((close > ema50) & (ema20 > ema50) & (close > ema200_pos)).fillna(False)
+    ema50_rising_s = (ema50 > ema50_shift10).fillna(False)
+    zone_bear_basing = (
+        bear_left_active_v16
+        & (close >= ema20)
+        & (close > low_min_20_prev.fillna(0.0))
+        & (~regime_bear_exit_v16)
+        & (~already_bull)
+        & (mayer <= 1.05)
+    ).fillna(False)
+    zone_regional_value = (
+        reg_left_active_v16 & reg_context_ok_v16 & (close <= ema50 * 1.06)
+    ).fillna(False)
+    zone_bear_regime = (
+        regime_bear_exit_v16
+        | ((close < ema50) & (ema20 < ema50) & ((close < ema200_pos) | (~ema50_rising_s)))
+    ).fillna(False)
+
+    df["cap_mayer_thresh"] = cap_mayer_thresh
+    df["cap_dd_thresh"] = cap_dd_thresh
+    df["euphoria_price_bar_v16"] = euphoria_price_bar_v16.to_numpy(dtype=bool)
+    df["zone_bear_capitulation"] = zone_bear_capitulation.to_numpy(dtype=bool)
+    df["zone_bear_basing"] = zone_bear_basing.to_numpy(dtype=bool)
+    df["zone_regional_value"] = zone_regional_value.to_numpy(dtype=bool)
+    df["zone_bear_regime"] = zone_bear_regime.to_numpy(dtype=bool)
     return df
 
 
@@ -1153,11 +1188,28 @@ def simulate_macro_cycle_v16(
 def _classify_zone(row: pd.Series) -> str:
     if bool(row.get("euphoria_price_30d_v16", False)):
         return "euphoria_top"
-    if bool(row.get("bear_left_active_v16", False)):
+    if bool(row.get("zone_bear_capitulation", False)):
+        return "bear_capitulation"
+    bear_basing = (
+        bool(row.get("zone_bear_basing", False))
+        if "zone_bear_basing" in row
+        else bool(row.get("bear_left_active_v16", False))
+    )
+    if bear_basing:
         return "bear_value"
-    if bool(row.get("reg_left_active_v16", False)) and bool(row.get("reg_context_ok_v16", False)):
+    reg_val = (
+        bool(row.get("zone_regional_value", False))
+        if "zone_regional_value" in row
+        else (bool(row.get("reg_left_active_v16", False)) and bool(row.get("reg_context_ok_v16", False)))
+    )
+    if reg_val:
         return "regional_value"
-    if bool(row.get("regime_bear_exit_v16", False)):
+    bear_reg = (
+        bool(row.get("zone_bear_regime", False))
+        if "zone_bear_regime" in row
+        else bool(row.get("regime_bear_exit_v16", False))
+    )
+    if bear_reg:
         return "bear_regime"
     return "neutral"
 
@@ -1188,21 +1240,28 @@ def _build_macro_cycle_zones(
 
     times = sub["time"].to_numpy()
     euph = _bool_col("euphoria_price_30d_v16")
-    bear_l = _bool_col("bear_left_active_v16")
-    reg_l = _bool_col("reg_left_active_v16") & _bool_col("reg_context_ok_v16")
-    bear_r = _bool_col("regime_bear_exit_v16")
+    bear_cap = _bool_col("zone_bear_capitulation")
+    bear_l = _bool_col("zone_bear_basing") if "zone_bear_basing" in sub.columns else _bool_col("bear_left_active_v16")
+    reg_l = (
+        _bool_col("zone_regional_value")
+        if "zone_regional_value" in sub.columns
+        else (_bool_col("reg_left_active_v16") & _bool_col("reg_context_ok_v16"))
+    )
+    bear_r = _bool_col("zone_bear_regime") if "zone_bear_regime" in sub.columns else _bool_col("regime_bear_exit_v16")
     mayers = _float_col("mayer")
     dd180s = _float_col("dd_180_pct")
     dd90s = _float_col("dd_90_pct")
 
     zones: List[Dict[str, Any]] = []
-    for offset, (t, e_f, bl_f, rl_f, br_f, mv, d180, d90) in enumerate(
-        zip(times, euph, bear_l, reg_l, bear_r, mayers, dd180s, dd90s)
+    for offset, (t, e_f, bc_f, bl_f, rl_f, br_f, mv, d180, d90) in enumerate(
+        zip(times, euph, bear_cap, bear_l, reg_l, bear_r, mayers, dd180s, dd90s)
     ):
         if (start_idx + offset) < warmup_bars:
             zone = "neutral"
         elif e_f:
             zone = "euphoria_top"
+        elif bc_f:
+            zone = "bear_capitulation"
         elif bl_f:
             zone = "bear_value"
         elif rl_f:
@@ -1226,9 +1285,22 @@ def _resolve_macro_stage(row: pd.Series, open_pos: Optional[MacroCyclePosition])
     ema20 = _clean_float(row.get("ema20"))
     ema50 = _clean_float(row.get("ema50"))
     euph = bool(row.get("euphoria_price_30d_v16", False))
-    bear_val = bool(row.get("bear_left_active_v16", False))
-    reg_val = bool(row.get("reg_left_active_v16", False)) and bool(row.get("reg_context_ok_v16", False))
-    bear_reg = bool(row.get("regime_bear_exit_v16", False))
+    bear_cap = bool(row.get("zone_bear_capitulation", False))
+    bear_val = (
+        bool(row.get("zone_bear_basing", False))
+        if "zone_bear_basing" in row
+        else bool(row.get("bear_left_active_v16", False))
+    )
+    reg_val = (
+        bool(row.get("zone_regional_value", False))
+        if "zone_regional_value" in row
+        else (bool(row.get("reg_left_active_v16", False)) and bool(row.get("reg_context_ok_v16", False)))
+    )
+    bear_reg = (
+        bool(row.get("zone_bear_regime", False))
+        if "zone_bear_regime" in row
+        else bool(row.get("regime_bear_exit_v16", False))
+    )
 
     if open_pos is not None:
         if euph:
@@ -1249,11 +1321,17 @@ def _resolve_macro_stage(row: pd.Series, open_pos: Optional[MacroCyclePosition])
             "🔥 高檔過熱派發警戒 (空手)",
             "價格處於 EMA200 過熱延伸帶，空手等待估值消化或結構重置後再進場。",
         )
+    if bear_cap:
+        return (
+            "BEAR_CAPITULATION",
+            "🟣 熊市極端恐慌深水區 (左側警戒)",
+            "已跌入動態深折價與 RSI 超賣恐慌點，但仍處急跌中切忌盲目重倉接刀，適合納入左側分批觀察，等待止跌站回 EMA20 築底。",
+        )
     if bear_val:
         return (
             "BEAR_VALUE_WAIT",
-            "🐻 熊市左側極端超跌價值區",
-            "已進入深幅超跌價值區，但尚未滿足 EMA20>EMA50 且均線上揚與突破之右側轉強確認，謹防死貓反彈。",
+            "🟢 熊市築底止跌觀察區 (等待右側突破)",
+            "歷經熊市深跌洗盤後已止跌站回 EMA20 並守住 20 日低點，正在構築底部結構；等待 EMA20>EMA50 且均線上揚突破即觸發熊市大底建倉。",
         )
     if reg_val:
         return (
@@ -1264,14 +1342,218 @@ def _resolve_macro_stage(row: pd.Series, open_pos: Optional[MacroCyclePosition])
     if bear_reg or (ema20 is not None and ema50 is not None and close < ema50 and ema20 < ema50):
         return (
             "BEAR_DEFENSE",
-            "🛡️ 熊市空頭防禦期 (空手避險)",
-            "價格與均線處於空頭排列結構，策略自動空手避開主跌段與反覆震盪。",
+            "🛡️ 熊市空頭主跌防禦期 (空手避險)",
+            "價格與均線處於空頭排列主跌結構，策略自動空手避開下殺與死貓反彈；需先止跌站回 EMA20 才進入築底觀察。",
         )
     return (
         "NEUTRAL_OBSERVE",
         "⚖️ 趨勢觀察／盤整蓄勢期",
         "暫未出現極端左側超跌與右側大週期突破重合，持續空手觀望等待高盈虧比機會。",
     )
+
+
+def _fmt_price_inline(val: Optional[float]) -> str:
+    if val is None or not math.isfinite(val) or val <= 0.0:
+        return "—"
+    if val >= 100.0:
+        return f"${val:,.2f}"
+    if val >= 1.0:
+        return f"${val:,.3f}"
+    return f"${val:,.5f}"
+
+
+def _build_action_guidance_and_checklist(
+    row: pd.Series,
+    open_pos: Optional[MacroCyclePosition],
+    stage: str,
+) -> Dict[str, Any]:
+    """
+    Produce plain-language action guidance for spot holders & observers along with
+    a transparent 5-row criteria checklist showing live values vs thresholds.
+    """
+    action_map: Dict[str, Tuple[str, str, str]] = {
+        "EUPHORIA_WATCH": (
+            "PREPARE_SELL",
+            "🟠 準備賣出（高檔大熱）",
+            "市場已進入高檔大熱區，現貨持倉者可開始分批減碼；若日線收盤跌破 EMA20 與 20 日低點將觸發右側賣出訊號。",
+        ),
+        "OVERHEATED_FLAT": (
+            "PREPARE_SELL",
+            "🟠 準備賣出（高檔大熱）",
+            "市場已進入高檔大熱區（空手者切勿追高）；現貨持倉者可開始分批減碼，跌破 EMA20 與 20 日低點即確認右側逃頂。",
+        ),
+        "HOLDING_TREND": (
+            "HOLD_BUY",
+            "🟢 買入／多頭續抱",
+            "目前處於右側確認的多頭趨勢中，建議抱牢現貨／多單，直到進入高檔大熱區再考慮分批賣出。",
+        ),
+        "BEAR_VALUE_WAIT": (
+            "WATCH",
+            "👀 值得觀察（止跌築底中）",
+            "已出現止跌築底跡象，離右側買入箭頭最近；先不急著重倉，等 EMA20 > EMA50 翻多買點出現再進場（已有現貨者續抱）。",
+        ),
+        "REGIONAL_VALUE_WAIT": (
+            "WATCH",
+            "👀 值得觀察（牛市回調）",
+            "大趨勢仍偏多、價格回踩均線觀察帶；待站回 EMA50 並突破 20 日高點即確認接回主升。",
+        ),
+        "BEAR_CAPITULATION": (
+            "WATCH",
+            "👀 值得觀察（低檔超跌）",
+            "價格已跌入低檔超跌警戒區但尚未止跌，切忌重倉接飛刀；先開始關注是否站回 EMA20（已有現貨者續抱不動，留待下輪大熱再出）。",
+        ),
+        "BEAR_DEFENSE": (
+            "WAIT",
+            "⏸️ 觀望（下跌中，暫不買入）",
+            "目前仍在空頭下跌結構中，現金空手者繼續觀望不猜底；若已握有現貨打算長抱，建議先不動、等止跌與下次大熱賣出訊號。",
+        ),
+        "WARMUP": (
+            "WAIT",
+            "⏳ 觀望（資料預熱中）",
+            "日線歷史資料暖機中，累積至少 60 根 1D K 線後會顯示完整右側與大熱判讀。",
+        ),
+    }
+    action_code, action_label, spot_note = action_map.get(
+        stage,
+        (
+            "WAIT",
+            "⏸️ 觀望（暫不買入）",
+            "目前處於中間觀望區，尚未見明確低估或右側買入突破；空手者建議先觀望，已持有現貨者續抱不動即可。",
+        ),
+    )
+
+    close_v = _clean_float(row.get("close"))
+    ema20_v = _clean_float(row.get("ema20"))
+    ema50_v = _clean_float(row.get("ema50"))
+    ema200_v = _clean_float(row.get("ema200"))
+    mayer_v = _clean_float(row.get("mayer"))
+    euph_th_v = _clean_float(row.get("euphoria_mayer_thresh"))
+    cap_th_v = _clean_float(row.get("cap_mayer_thresh"))
+    rsi_v = _clean_float(row.get("rsi14"))
+    ema50_rising = bool(row.get("ema50_rising", False))
+
+    mayer_s = f"{mayer_v:.2f}x" if mayer_v is not None else "—"
+    euph_s = f"{euph_th_v:.2f}x" if euph_th_v is not None else "—"
+    cap_s = f"{cap_th_v:.2f}x" if cap_th_v is not None else "—"
+    rsi_s = f"{rsi_v:.1f}" if rsi_v is not None else "—"
+
+    reclaim_ema20_ok = bool(close_v is not None and ema20_v is not None and close_v >= ema20_v)
+    right_bull_ok = bool(ema20_v is not None and ema50_v is not None and ema20_v > ema50_v and ema50_rising)
+    above_ema200_ok = bool(close_v is not None and ema200_v is not None and close_v > ema200_v)
+
+    checklist = [
+        {
+            "key": "overheat_sell",
+            "label": "高檔大熱賣出區",
+            "detail": f"Mayer {mayer_s} (門檻 ≥ {euph_s}) · RSI {rsi_s}",
+            "passed": bool(row.get("euphoria_price_30d_v16", False)),
+        },
+        {
+            "key": "deep_oversold",
+            "label": "低檔超跌觀察條件",
+            "detail": f"Mayer {mayer_s} (≤ {cap_s}) · RSI {rsi_s} (≤ 32)",
+            "passed": bool(row.get("zone_bear_capitulation", False)),
+        },
+        {
+            "key": "reclaim_ema20",
+            "label": "止跌站回 EMA20",
+            "detail": f"收盤 {_fmt_price_inline(close_v)} vs EMA20 {_fmt_price_inline(ema20_v)}",
+            "passed": reclaim_ema20_ok,
+        },
+        {
+            "key": "right_side_bull",
+            "label": "右側翻多買入結構",
+            "detail": f"EMA20 > EMA50 且上揚 ({'上揚' if ema50_rising else '未上揚'})",
+            "passed": right_bull_ok,
+        },
+        {
+            "key": "above_ema200",
+            "label": "長期牛熊線 EMA200",
+            "detail": f"收盤 {_fmt_price_inline(close_v)} vs EMA200 {_fmt_price_inline(ema200_v)}",
+            "passed": above_ema200_ok,
+        },
+    ]
+
+    return {
+        "action_code": action_code,
+        "action_label": action_label,
+        "spot_holder_note": spot_note,
+        "criteria_checklist": checklist,
+    }
+
+
+def _build_spot_overheat_events(
+    df_feat: pd.DataFrame,
+    markers: Sequence[Dict[str, Any]],
+    *,
+    start_idx: int,
+) -> List[Dict[str, Any]]:
+    """
+    Emit causal standalone spot-holder overheat alerts (`SPOT_EUPHORIA_WARN` &
+    `SPOT_EUPHORIA_SELL`) independently of whether the simulated strategy holds an
+    open position, preventing spot holders from missing bull-top exits when FLAT.
+    """
+    n_total = len(df_feat)
+    if n_total == 0 or start_idx >= n_total:
+        return []
+
+    euph_top_times = {
+        int(m["time"])
+        for m in markers
+        if m.get("cycle_event") == "EUPHORIA_TOP_V16" and m.get("time") is not None
+    }
+
+    times = df_feat["time"].to_numpy(dtype=int)
+    closes = df_feat["close"].to_numpy(dtype=float)
+    mayers = df_feat["mayer"].to_numpy(dtype=float)
+    euph_th = df_feat["euphoria_mayer_thresh"].to_numpy(dtype=float)
+    euph_bar = df_feat["euphoria_price_bar_v16"].to_numpy(dtype=bool)
+    euph_30d = df_feat["euphoria_price_30d_v16"].to_numpy(dtype=bool)
+    euph_right = df_feat["euphoria_breakdown_right_v16"].to_numpy(dtype=bool)
+
+    events: List[Dict[str, Any]] = []
+    last_warn_idx = -1000
+    last_sell_idx = -1000
+
+    for i in range(start_idx, n_total):
+        ti = int(times[i])
+        px = float(closes[i])
+        mv = _clean_float(mayers[i], 3)
+        th_v = _clean_float(euph_th[i], 2)
+        m_str = f"{mv:.2f}x" if mv is not None else "—"
+        th_str = f"{th_v:.2f}x" if th_v is not None else "—"
+
+        if bool(euph_bar[i]) and (i - last_warn_idx >= 30):
+            events.append({
+                "time": ti,
+                "direction": "bearish",
+                "cycle_event": "SPOT_EUPHORIA_WARN",
+                "archetype": "spot_overheat",
+                "price": _clean_float(px),
+                "mayer": mv,
+                "euphoria_threshold": th_v,
+                "text": f"🔥 現貨高檔大熱警戒 | Mayer {m_str} (門檻 {th_str})",
+                "deriv_context": _extract_row_deriv_context(df_feat, i),
+            })
+            last_warn_idx = i
+
+        if ti in euph_top_times:
+            last_sell_idx = i
+        elif bool(euph_30d[i]) and bool(euph_right[i]) and (i - last_sell_idx >= 30):
+            events.append({
+                "time": ti,
+                "direction": "bearish",
+                "cycle_event": "SPOT_EUPHORIA_SELL",
+                "archetype": "spot_overheat",
+                "price": _clean_float(px),
+                "mayer": mv,
+                "euphoria_threshold": th_v,
+                "text": f"🔔 現貨大熱轉弱賣出訊號 | Mayer {m_str} · 跌破 EMA20 與 20D 低點",
+                "deriv_context": _extract_row_deriv_context(df_feat, i),
+            })
+            last_sell_idx = i
+
+    return events
 
 
 def analyze_macro_cycle(
@@ -1320,6 +1602,7 @@ def analyze_macro_cycle(
     if len(df_feat) < 60:
         last_row = df_feat.iloc[-1]
         zones = _build_macro_cycle_zones(df_feat, start_idx=0, warmup_bars=len(df_feat))
+        guidance = _build_action_guidance_and_checklist(last_row, None, "WARMUP")
         state = {
             "mode": "macro_cycle",
             "version": "v1.6",
@@ -1329,8 +1612,14 @@ def analyze_macro_cycle(
             "stage": "WARMUP",
             "stage_label": "⏳ 資料預熱中（需至少 60 根 1D K 線）",
             "stage_description": f"目前僅有 {len(df_feat)} 根去重日線，指標穩定暖機後才會產出大週期訊號。",
+            "action_code": guidance["action_code"],
+            "action_label": guidance["action_label"],
+            "spot_holder_note": guidance["spot_holder_note"],
+            "criteria_checklist": guidance["criteria_checklist"],
+            "spot_overheat_events": [],
             "mayer_multiple": _clean_float(last_row.get("mayer"), 2),
             "euphoria_mayer_threshold": _clean_float(last_row.get("euphoria_mayer_thresh"), 2),
+            "capitulation_mayer_threshold": None,
             "dd_180_pct": _clean_float((last_row.get("dd_180_pct") or 0.0) * 100.0, 1) if _is_finite(last_row.get("dd_180_pct")) else None,
             "dd_180_threshold_pct": None,
             "dd_90_pct": _clean_float((last_row.get("dd_90_pct") or 0.0) * 100.0, 1) if _is_finite(last_row.get("dd_90_pct")) else None,
@@ -1341,7 +1630,9 @@ def analyze_macro_cycle(
             "ema50_rising": bool(last_row.get("ema50_rising", False)),
             "ema200_rising": bool(last_row.get("ema200_rising", False)),
             "left_zones": {
+                "bear_capitulation_active": False,
                 "bear_value_active": False,
+                "bear_left_armed_90d": False,
                 "regional_value_active": False,
                 "euphoria_overheated_active": False,
                 "bear_regime_active": False,
@@ -1404,6 +1695,8 @@ def analyze_macro_cycle(
         }
 
     latest_event = markers[-1] if markers else None
+    guidance = _build_action_guidance_and_checklist(last_row, open_pos, stage)
+    spot_overheat_events = _build_spot_overheat_events(df_feat, markers, start_idx=warmup_bars)
 
     macro_cycle_state = {
         "mode": "macro_cycle",
@@ -1414,8 +1707,14 @@ def analyze_macro_cycle(
         "stage": stage,
         "stage_label": stage_label,
         "stage_description": stage_desc,
+        "action_code": guidance["action_code"],
+        "action_label": guidance["action_label"],
+        "spot_holder_note": guidance["spot_holder_note"],
+        "criteria_checklist": guidance["criteria_checklist"],
+        "spot_overheat_events": spot_overheat_events,
         "mayer_multiple": _clean_float(last_row.get("mayer"), 2),
         "euphoria_mayer_threshold": _clean_float(last_row.get("euphoria_mayer_thresh"), 2),
+        "capitulation_mayer_threshold": _clean_float(last_row.get("cap_mayer_thresh"), 2),
         "dd_180_pct": round(dd180_val * 100.0, 1) if dd180_val is not None else None,
         "dd_180_threshold_pct": round(dd180_thresh * 100.0, 1) if dd180_thresh is not None else None,
         "dd_90_pct": round(dd90_val * 100.0, 1) if dd90_val is not None else None,
@@ -1426,10 +1725,12 @@ def analyze_macro_cycle(
         "ema50_rising": bool(last_row.get("ema50_rising", False)),
         "ema200_rising": bool(last_row.get("ema200_rising", False)),
         "left_zones": {
-            "bear_value_active": bool(last_row.get("bear_left_active_v16", False)),
-            "regional_value_active": bool(last_row.get("reg_left_active_v16", False)) and bool(last_row.get("reg_context_ok_v16", False)),
+            "bear_capitulation_active": bool(last_row.get("zone_bear_capitulation", False)),
+            "bear_value_active": bool(last_row.get("zone_bear_basing", False)),
+            "bear_left_armed_90d": bool(last_row.get("bear_left_active_v16", False)),
+            "regional_value_active": bool(last_row.get("zone_regional_value", False)),
             "euphoria_overheated_active": bool(last_row.get("euphoria_price_30d_v16", False)),
-            "bear_regime_active": bool(last_row.get("regime_bear_exit_v16", False)),
+            "bear_regime_active": bool(last_row.get("zone_bear_regime", False)),
         },
         "active_position": active_pos_dict,
         "derivative_context": _extract_row_deriv_context(df_feat, last_idx),

@@ -169,24 +169,56 @@ export default function SentimentPanel({ indicators, timeframe = '1h', enablePro
                     const deriv = mc.derivative_context;
                     const isLong = mc.position_state === 'LONG';
                     const isEuph = Boolean(mc.left_zones?.euphoria_overheated_active);
+                    const isBearCap = Boolean(mc.left_zones?.bear_capitulation_active);
                     const isBearVal = Boolean(mc.left_zones?.bear_value_active);
                     const isRegVal = Boolean(mc.left_zones?.regional_value_active);
+                    const actionCode = mc.action_code || (
+                        isEuph ? 'PREPARE_SELL'
+                        : isLong ? 'HOLD_BUY'
+                        : (isBearCap || isBearVal || isRegVal) ? 'WATCH'
+                        : 'WAIT'
+                    );
 
                     let stageColor = 'text-zinc-200';
                     let cardBorder = 'border-sky-900/40';
-                    if (isEuph) {
+                    if (actionCode === 'PREPARE_SELL' || isEuph) {
                         stageColor = 'text-amber-300';
-                        cardBorder = 'border-amber-500/40';
-                    } else if (isLong) {
+                        cardBorder = 'border-amber-500/45';
+                    } else if (actionCode === 'HOLD_BUY' || isLong) {
                         stageColor = 'text-emerald-400';
-                        cardBorder = 'border-emerald-500/40';
-                    } else if (isBearVal || isRegVal) {
+                        cardBorder = 'border-emerald-500/45';
+                    } else if (isBearCap || mc.stage === 'BEAR_CAPITULATION') {
+                        stageColor = 'text-purple-300';
+                        cardBorder = 'border-purple-500/45';
+                    } else if (actionCode === 'WATCH' || isBearVal || isRegVal) {
                         stageColor = 'text-emerald-300';
-                        cardBorder = 'border-emerald-800/50';
-                    } else if (mc.stage === 'BEAR_DEFENSE') {
-                        stageColor = 'text-rose-400';
-                        cardBorder = 'border-rose-900/40';
+                        cardBorder = 'border-emerald-700/50';
+                    } else {
+                        stageColor = 'text-zinc-200';
+                        cardBorder = 'border-zinc-700/80';
                     }
+
+                    const activeStep = actionCode === 'PREPARE_SELL'
+                        ? 4
+                        : actionCode === 'HOLD_BUY'
+                        ? 3
+                        : actionCode === 'WATCH'
+                        ? 2
+                        : 1;
+
+                    const readinessHint = isLong
+                        ? null
+                        : (mc.stage === 'BEAR_CAPITULATION' || mc.stage === 'BEAR_DEFENSE')
+                        ? (typeof mc.ema20 === 'number'
+                            ? `下一關：日線止跌站回 EMA20 ($${mc.ema20.toLocaleString(undefined, { maximumFractionDigits: 4 })}) 才進入綠色築底觀察`
+                            : '需待日線止跌站回 EMA20 才進入綠色築底觀察')
+                        : mc.stage === 'BEAR_VALUE_WAIT'
+                        ? '已止跌站回 EMA20；待 EMA20 > EMA50 且均線上揚突破即出現買入箭頭'
+                        : mc.stage === 'REGIONAL_VALUE_WAIT'
+                        ? (typeof mc.ema50 === 'number'
+                            ? `牛市回調觀察中；待站回 EMA50 ($${mc.ema50.toLocaleString(undefined, { maximumFractionDigits: 4 })}) 並突破 20D 高點`
+                            : '牛市回調觀察中；待站回 EMA50 並突破 20D 高點')
+                        : null;
 
                     const entryTimeLocal = activePos
                         ? activePos.entry_time + getTimezoneOffsetSec()
@@ -197,14 +229,17 @@ export default function SentimentPanel({ indicators, timeframe = '1h', enablePro
                             <div className="flex items-start justify-between gap-2">
                                 <div>
                                     <div className="text-xs text-sky-400 font-bold mb-1 flex items-center gap-1">
-                                        🌊 宏觀大週期位階 (Macro Cycle {mc.version})
+                                        🌊 大週期行動建議 (1D 右側架構)
                                         <InfoTooltip
                                             width={330}
-                                            text={"【Phase 1.6 大週期模式（純價格右側結構 + Mayer 過熱逃頂）】\n• 只做多 / 空手避險：抱完牛市主升浪，熊市下跌期空手避險。\n• 15 bps 全週期實證：PF 2.00、等權 MAR 0.77 勝過 Buy & Hold（0.70），OOS 熊市回撤砍半。\n• 衍生品（Coin OI / 費率 / LSUR）實證無額外硬過濾增益，故於下方專區作為左側籌碼佐證顯示。"}
+                                            text={"【Phase 1.6 大週期右側系統（純價格＋Mayer 逃頂）】\n• 不猜底、不追空，等市場自己跌完轉強再買，抱到下次牛市大熱賣出。\n• 圖表只用 3 色標記關鍵區：🟣 低檔超跌觀察 → 🟢 止跌築底觀察 → 🟠 高檔大熱準備賣出。\n• 只要進入高檔大熱或大熱跌破 EMA20，無論策略空手或持倉，每日 Telegram 都會獨立提醒現貨持倉者。"}
                                         />
                                     </div>
                                     <div className={`text-base font-bold leading-snug ${stageColor}`}>
-                                        {mc.stage_label}
+                                        {mc.action_label || mc.stage_label}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                                        狀態明細：{mc.stage_label}
                                     </div>
                                 </div>
                                 <span className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border shrink-0 ${
@@ -212,7 +247,7 @@ export default function SentimentPanel({ indicators, timeframe = '1h', enablePro
                                         ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
                                         : 'bg-zinc-900 text-zinc-400 border-zinc-700'
                                 }`}>
-                                    {isLong ? 'LONG 持倉中' : 'FLAT 空手'}
+                                    {isLong ? '策略持倉中' : '策略空手觀望'}
                                 </span>
                             </div>
 
@@ -222,9 +257,67 @@ export default function SentimentPanel({ indicators, timeframe = '1h', enablePro
                                 </div>
                             )}
 
-                            <p className="text-[11px] text-zinc-400 leading-relaxed">
-                                {mc.stage_description}
-                            </p>
+                            <div className="text-[11px] text-zinc-300 leading-relaxed bg-zinc-900/60 border border-zinc-800/80 rounded-lg px-2.5 py-2">
+                                <span className="text-zinc-500 font-semibold mr-1">現貨／空手操作建議：</span>
+                                {mc.spot_holder_note || mc.stage_description}
+                            </div>
+
+                            {/* Plain 4-Step Action Strip */}
+                            <div className="space-y-1.5">
+                                <div className="grid grid-cols-4 gap-1 text-[10px] font-mono">
+                                    {[
+                                        { step: 1, label: '⏸️ 觀望', activeClass: 'bg-zinc-800 text-zinc-100 border-zinc-500/70 font-bold' },
+                                        { step: 2, label: '👀 值得觀察', activeClass: isBearCap ? 'bg-purple-950/70 text-purple-300 border-purple-500/50 font-bold' : 'bg-emerald-950/70 text-emerald-300 border-emerald-500/50 font-bold' },
+                                        { step: 3, label: '🟢 買入續抱', activeClass: 'bg-emerald-950/80 text-emerald-300 border-emerald-400/60 font-bold' },
+                                        { step: 4, label: '🟠 準備賣出', activeClass: 'bg-amber-950/80 text-amber-300 border-amber-500/60 font-bold' },
+                                    ].map((item) => (
+                                        <div
+                                            key={item.step}
+                                            className={`px-1.5 py-1 rounded border text-center truncate transition-colors ${
+                                                activeStep === item.step
+                                                    ? item.activeClass
+                                                    : 'bg-zinc-900/40 text-zinc-600 border-zinc-800/70'
+                                            }`}
+                                        >
+                                            {item.label}
+                                        </div>
+                                    ))}
+                                </div>
+                                {readinessHint && (
+                                    <div className="text-[10px] font-mono text-zinc-400 bg-zinc-900/50 border border-zinc-800/70 rounded px-2 py-1">
+                                        {readinessHint}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Transparent Evaluation Checklist */}
+                            {mc.criteria_checklist && mc.criteria_checklist.length > 0 && (
+                                <div className="bg-zinc-900/50 border border-zinc-800/70 rounded-lg p-2.5 space-y-1.5">
+                                    <div className="text-[10px] font-bold text-zinc-400 flex items-center justify-between">
+                                        <span>📋 系統評估依據（透明檢查清單）</span>
+                                        <span className="font-mono text-zinc-500 font-normal">嚴格因果・無未來資料</span>
+                                    </div>
+                                    <div className="space-y-1">
+                                        {mc.criteria_checklist.map((c) => (
+                                            <div key={c.key} className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                                                <span className={`flex items-center gap-1.5 shrink-0 ${c.passed ? 'text-emerald-300 font-semibold' : 'text-zinc-500'}`}>
+                                                    <span className={`inline-flex items-center justify-center w-3.5 h-3.5 rounded text-[9px] border ${
+                                                        c.passed
+                                                            ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
+                                                            : 'bg-zinc-900 border-zinc-700 text-zinc-600'
+                                                    }`}>
+                                                        {c.passed ? '✓' : '✗'}
+                                                    </span>
+                                                    {c.label}
+                                                </span>
+                                                <span className={`truncate text-right ${c.passed ? 'text-zinc-200' : 'text-zinc-500'}`} title={c.detail}>
+                                                    {c.detail}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
 
                             {activePos && (
                                 <div className="bg-zinc-900/80 border border-emerald-500/25 rounded-lg p-2.5 space-y-1.5 text-[11px] font-mono">
@@ -268,6 +361,8 @@ export default function SentimentPanel({ indicators, timeframe = '1h', enablePro
                                     <div className={`text-sm font-mono font-bold ${
                                         typeof mc.mayer_multiple === 'number' && typeof mc.euphoria_mayer_threshold === 'number' && mc.mayer_multiple >= mc.euphoria_mayer_threshold
                                             ? 'text-amber-300'
+                                            : typeof mc.mayer_multiple === 'number' && typeof mc.capitulation_mayer_threshold === 'number' && mc.mayer_multiple <= mc.capitulation_mayer_threshold
+                                            ? 'text-purple-400'
                                             : typeof mc.mayer_multiple === 'number' && mc.mayer_multiple <= 0.78
                                             ? 'text-emerald-400'
                                             : 'text-zinc-200'
@@ -275,7 +370,11 @@ export default function SentimentPanel({ indicators, timeframe = '1h', enablePro
                                         {typeof mc.mayer_multiple === 'number' ? `${mc.mayer_multiple.toFixed(2)}x` : '—'}
                                     </div>
                                     <div className="text-[9px] text-zinc-600 font-mono">
-                                        {typeof mc.euphoria_mayer_threshold === 'number' ? `過熱 >= ${mc.euphoria_mayer_threshold.toFixed(2)}x` : 'Close/EMA200'}
+                                        {typeof mc.capitulation_mayer_threshold === 'number' && typeof mc.euphoria_mayer_threshold === 'number' && !isLong
+                                            ? `恐慌 ≤ ${mc.capitulation_mayer_threshold.toFixed(2)}x`
+                                            : typeof mc.euphoria_mayer_threshold === 'number'
+                                            ? `過熱 >= ${mc.euphoria_mayer_threshold.toFixed(2)}x`
+                                            : 'Close/EMA200'}
                                     </div>
                                 </div>
 

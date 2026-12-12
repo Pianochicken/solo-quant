@@ -801,10 +801,10 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
         if (!cycleZoneSeriesRef.current) return;
         if (strategyMode === 'macro_cycle' && showCycleZones && indicators?.macro_cycle_zones && indicators.macro_cycle_zones.length > 0) {
             const zoneColorMap: Record<string, string> = {
-                euphoria_top: 'rgba(245, 158, 11, 0.16)',
-                bear_value: 'rgba(16, 185, 129, 0.15)',
-                regional_value: 'rgba(34, 197, 94, 0.12)',
-                bear_regime: 'rgba(239, 68, 68, 0.10)',
+                euphoria_top: 'rgba(245, 158, 11, 0.18)',
+                bear_capitulation: 'rgba(168, 85, 247, 0.20)',
+                bear_value: 'rgba(16, 185, 129, 0.14)',
+                regional_value: 'rgba(16, 185, 129, 0.12)',
             };
             cycleZoneSeriesRef.current.setData(
                 indicators.macro_cycle_zones.map(z => {
@@ -974,7 +974,7 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
                 )}
 
                 <div className="absolute top-2 left-2 z-10 bg-black/50 px-2 py-1 rounded text-xs text-zinc-400 flex flex-wrap items-center gap-3">
-                    <span className="flex items-center">Price<InfoTooltip text={strategyMode === 'macro_cycle' ? "1D 大週期 K 線圖：青色線 = EMA20，橙色線 = EMA50，紫色線 = EMA200。背景色帶為左側極端低估／過熱警戒區，箭頭為大週期買賣點。" : "K線圖：顯示價格走勢。綠色為上漲，紅色為下跌。箭頭標記為多指標匯合信號。橙色線 = EMA50，紫色線 = EMA200"} /></span>
+                    <span className="flex items-center">Price<InfoTooltip text={strategyMode === 'macro_cycle' ? "1D 大週期 K 線圖：青色線 = EMA20，橙色線 = EMA50，紫色線 = EMA200。三色背景帶只標記關鍵位置（紫=低檔超跌觀察・綠=止跌築底觀察・橘=高檔大熱準備賣出；空頭下跌期維持乾淨黑底），箭頭為右側買賣點。" : "K線圖：顯示價格走勢。綠色為上漲，紅色為下跌。箭頭標記為多指標匯合信號。橙色線 = EMA50，紫色線 = EMA200"} /></span>
                     {strategyMode === 'macro_cycle' && (
                         <span className="flex items-center gap-1"><span className="w-3 h-0.5 bg-cyan-400 inline-block"></span><span className="text-[10px]">EMA20</span></span>
                     )}
@@ -990,25 +990,31 @@ function AdvancedChart({ symbol, timeframe = '1h', strategyMode = 'legacy_v8', d
                                     ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/50 shadow-sm'
                                     : 'bg-zinc-800/80 text-zinc-400 border-zinc-700 hover:text-zinc-200'
                             }`}
-                            title="開關左側估值／過熱背景色帶（綠=低估價值區・橘=過熱逃頂區・紅=空頭防禦區）"
+                            title="開關三色關鍵背景帶（紫=低檔超跌觀察・綠=止跌築底觀察・橘=高檔大熱準備賣出；平時維持乾淨黑底）"
                         >
-                            {showCycleZones ? '✓ 左側警戒帶' : '左側警戒帶'}
+                            {showCycleZones ? '✓ 三色週期帶' : '三色週期帶'}
                         </button>
                     )}
 
                     {strategyMode === 'macro_cycle' && (typeof mayerLegendValue === 'number' || typeof indicators?.macro_cycle_state?.mayer_multiple === 'number') && (() => {
                         const mVal = mayerLegendValue !== null ? mayerLegendValue : indicators?.macro_cycle_state?.mayer_multiple;
                         const zLabelMap: Record<string, string> = {
-                            bear_value: '🐻 熊市低估區',
-                            regional_value: '💎 回調價值區',
-                            euphoria_top: '🔥 高檔過熱區',
-                            bear_regime: '🛡️ 空頭防禦區',
+                            bear_capitulation: '🟣 低檔超跌觀察',
+                            bear_value: '🟢 止跌築底觀察',
+                            regional_value: '🟢 牛市回調觀察',
+                            euphoria_top: '🟠 高檔大熱（準備賣出）',
+                        };
+                        const zClassMap: Record<string, string> = {
+                            bear_capitulation: 'bg-purple-950/80 border-purple-500/50 text-purple-200',
+                            bear_value: 'bg-emerald-950/80 border-emerald-500/50 text-emerald-200',
+                            regional_value: 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200',
+                            euphoria_top: 'bg-amber-950/80 border-amber-500/50 text-amber-200',
                         };
                         return (
                             <span className="flex items-center gap-1.5 text-[10px] font-mono text-sky-300">
                                 <span>Mayer {typeof mVal === 'number' ? `${mVal.toFixed(2)}x` : '—'}</span>
                                 {cycleZoneLegend && zLabelMap[cycleZoneLegend] && (
-                                    <span className="px-1.5 py-0.5 rounded bg-zinc-900/90 border border-zinc-700 text-zinc-200">
+                                    <span className={`px-1.5 py-0.5 rounded border ${zClassMap[cycleZoneLegend] || 'bg-zinc-900/90 border-zinc-700 text-zinc-200'}`}>
                                         {zLabelMap[cycleZoneLegend]}
                                     </span>
                                 )}
