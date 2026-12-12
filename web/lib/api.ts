@@ -29,6 +29,18 @@ export interface MacroCycleCriteriaItem {
     passed: boolean;
 }
 
+export interface MacroCycleSpotOverheatEvent {
+    time: number;
+    direction: 'bearish' | 'bullish';
+    cycle_event: 'SPOT_EUPHORIA_WARN' | 'SPOT_EUPHORIA_SELL' | string;
+    archetype?: string;
+    price?: number | null;
+    mayer?: number | null;
+    euphoria_threshold?: number | null;
+    text: string;
+    deriv_context?: Record<string, any> | null;
+}
+
 export interface MacroCycleState {
     mode: 'macro_cycle';
     version: string;
@@ -75,6 +87,7 @@ export interface MacroCycleState {
         summary?: string;
     } | null;
     latest_event?: any;
+    spot_overheat_events?: MacroCycleSpotOverheatEvent[];
 }
 
 export interface IndicatorData {
@@ -261,6 +274,7 @@ export function shiftMarketDataTimes(payload: any, offsetSec: number) {
         shiftTimeObject(ind.mtf_4h_regime, offsetSec);
         if (ind.macro_cycle_state && typeof ind.macro_cycle_state === 'object') {
             shiftTimeObject(ind.macro_cycle_state.latest_event, offsetSec);
+            shiftTimeArray(ind.macro_cycle_state.spot_overheat_events, offsetSec);
         }
     }
 }

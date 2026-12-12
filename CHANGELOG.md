@@ -3,6 +3,13 @@
 All notable changes to the Solo-Quant project will be documented in this file.
 This file serves as a historical record to keep `AI_HANDOFF.md` clean and focused on current state and next steps.
 
+## [2026-12-12] v0.9.1 - Persistent Terminal View Preferences & Macro Spot Overheat History
+- **Terminal View Preference Persistence (`web/app/page.tsx`)**:
+  - Added SSR-safe `localStorage` persistence (`solo_quant_terminal_prefs_v1`) for `symbol`, `strategyMode`, `timeframe`, and `lastLegacyTf` via a `prefsHydrated` mount guard so reloading restores the user's selected mode (`⚡ v8 短波段` vs `🌊 大週期 (1D)`), asset, and timeframe without hydration mismatch or redundant default fetches.
+- **Independent Spot Overheat Events in Macro Signal History (`web/lib/api.ts`, `web/app/page.tsx`)**:
+  - Added `MacroCycleSpotOverheatEvent` typing and `spot_overheat_events?: MacroCycleSpotOverheatEvent[]` on `MacroCycleState`, and wired `shiftTimeArray(ind.macro_cycle_state.spot_overheat_events, offsetSec)` inside `shiftMarketDataTimes()` for consistent local timezone rendering.
+  - Updated `大週期進出場紀錄 (1D)` in `web/app/page.tsx` (`macro_cycle` mode) to chronologically merge `lsur_markers` and independent `spot_overheat_events`, render combined totals, and display dedicated `🔥 現貨大熱警戒` (`SPOT_EUPHORIA_WARN`) and `🔔 現貨大熱賣出 ▼` (`SPOT_EUPHORIA_SELL`) badges.
+
 ## [2026-12-12] v0.9.0 - Independent v8 Telegram Toggle (`enable_v8_alerts`)
 - **PostgreSQL Schema, Migration & Scanner Gate (`api/db/models.py`, `api/db/crud.py`, `api/core/signal_scanner.py`, `api/main.py`)**:
   - Added `enable_v8_alerts` (`BOOLEAN NOT NULL DEFAULT TRUE`) to `NotificationSetting` (`notification_settings`) with idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migration in `run_db_migrations()` before startup hydration.

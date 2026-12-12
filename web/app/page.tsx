@@ -69,6 +69,20 @@ function getSignalBadge(sig: any) {
       </span>
     );
   }
+  if (cycleEvent === 'SPOT_EUPHORIA_WARN') {
+    return (
+      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-950/80 border border-amber-500/50 text-amber-300 flex items-center gap-1 shadow-sm shrink-0">
+        🔥 現貨大熱警戒
+      </span>
+    );
+  }
+  if (cycleEvent === 'SPOT_EUPHORIA_SELL') {
+    return (
+      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-orange-950/80 border border-orange-500/60 text-orange-300 flex items-center gap-1 shadow-sm shrink-0">
+        🔔 現貨大熱賣出 ▼
+      </span>
+    );
+  }
 
   const isBull = sig.direction === 'bullish';
   const text = sig.text || '';
@@ -131,11 +145,17 @@ const TIMEFRAMES = [
   { label: '日線', value: '1d' },
 ];
 
+const TERMINAL_PREFS_STORAGE_KEY = 'solo_quant_terminal_prefs_v1';
+const ALLOWED_SYMBOLS = new Set(['BTC/USDT', 'ETH/USDT', 'SOL/USDT', 'HYPE/USDT', 'CC/USDT']);
+const ALLOWED_TIMEFRAMES = new Set(TIMEFRAMES.map((t) => t.value));
+const ALLOWED_STRATEGY_MODES = new Set<StrategyMode>(['legacy_v8', 'macro_cycle']);
+
 export default function Dashboard() {
   const [symbol, setSymbol] = useState('BTC/USDT');
   const [strategyMode, setStrategyMode] = useState<StrategyMode>('legacy_v8');
   const [timeframe, setTimeframe] = useState('4h');
   const lastLegacyTfRef = useRef('4h');
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [fetching, setFetching] = useState(false);
@@ -155,11 +175,23 @@ export default function Dashboard() {
     return map;
   }, [data?.data?.price]);
 
-  // Latest 10 signals from lsur_markers (newest first)
-  const recentSignals = useMemo(() => {
+  // Latest 10 signals (macro_cycle merges lsur_markers and spot_overheat_events, newest first)
+  const { recentSignals, totalSignalCount } = useMemo(() => {
     const markers = data?.indicators?.lsur_markers || [];
-    return [...markers].reverse().slice(0, 10);
-  }, [data?.indicators?.lsur_markers]);
+    if (strategyMode === 'macro_cycle') {
+      const spotEvents = data?.indicators?.macro_cycle_state?.spot_overheat_events || [];
+      const combined = [...markers, ...spotEvents].sort((a: any, b: any) => (b?.time ?? 0) - (a?.time ?? 0));
+      return {
+        recentSignals: combined.slice(0, 10),
+        totalSignalCount: combined.length,
+      };
+    }
+    const reversed = [...markers].reverse();
+    return {
+      recentSignals: reversed.slice(0, 10),
+      totalSignalCount: reversed.length,
+    };
+  }, [data?.indicators?.lsur_markers, data?.indicators?.macro_cycle_state?.spot_overheat_events, strategyMode]);
 
   // State for Info Modal
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
@@ -253,8 +285,64 @@ export default function Dashboard() {
     isFirstLoad.current = true;
   }, [symbol, timeframe, signalConfig, strategyMode]);
 
+  // Hydrate persisted terminal preferences on mount before the first market fetch
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(TERMINAL_PREFS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          if (typeof parsed.symbol === 'string' && ALLOWED_SYMBOLS.has(parsed.symbol)) {
+            setSymbol(parsed.symbol);
+          }
+          if (typeof parsed.lastLegacyTf === 'string' && ALLOWED_TIMEFRAMES.has(parsed.lastLegacyTf)) {
+            lastLegacyTfRef.current = parsed.lastLegacyTf;
+          }
+          if (typeof parsed.strategyMode === 'string' && ALLOWED_STRATEGY_MODES.has(parsed.strategyMode)) {
+            if (parsed.strategyMode === 'macro_cycle') {
+              setStrategyMode('macro_cycle');
+              setTimeframe('1d');
+            } else {
+              setStrategyMode('legacy_v8');
+              if (typeof parsed.timeframe === 'string' && ALLOWED_TIMEFRAMES.has(parsed.timeframe)) {
+                setTimeframe(parsed.timeframe);
+                lastLegacyTfRef.current = parsed.timeframe;
+              }
+            }
+          } else if (typeof parsed.timeframe === 'string' && ALLOWED_TIMEFRAMES.has(parsed.timeframe)) {
+            setTimeframe(parsed.timeframe);
+            lastLegacyTfRef.current = parsed.timeframe;
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed JSON or restricted storage environments
+    } finally {
+      setPrefsHydrated(true);
+    }
+  }, []);
+
+  // Persist terminal view preferences once initial hydration completes
+  useEffect(() => {
+    if (!prefsHydrated) return;
+    try {
+      window.localStorage.setItem(
+        TERMINAL_PREFS_STORAGE_KEY,
+        JSON.stringify({
+          symbol,
+          strategyMode,
+          timeframe,
+          lastLegacyTf: lastLegacyTfRef.current,
+        })
+      );
+    } catch {
+      // Ignore quota/storage errors
+    }
+  }, [prefsHydrated, symbol, strategyMode, timeframe]);
+
   // Fetch Data Loop (paused while tab is hidden; refreshes immediately on focus if overdue)
   useEffect(() => {
+    if (!prefsHydrated) return;
     let isMounted = true;
     const controller = new AbortController();
     const limit = strategyMode === 'macro_cycle' ? 1800 : 1000;
@@ -328,7 +416,7 @@ export default function Dashboard() {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [symbol, timeframe, signalConfig, strategyMode]);
+  }, [prefsHydrated, symbol, timeframe, signalConfig, strategyMode]);
 
   const handleSelectStrategyMode = (nextMode: StrategyMode) => {
     if (nextMode === strategyMode) return;
@@ -847,7 +935,7 @@ export default function Dashboard() {
                       實盤帳本
                     </button>
                     <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400 border border-zinc-700/50">
-                      總計 {data?.indicators?.lsur_markers?.length ?? 0} 筆
+                      總計 {totalSignalCount} 筆
                     </span>
                   </div>
                 </div>
@@ -864,7 +952,7 @@ export default function Dashboard() {
 
                       return (
                         <div
-                          key={`${sig.time}-${idx}`}
+                          key={`${sig.cycle_event || sig.strategy_type || sig.direction || 'sig'}-${sig.time}-${idx}`}
                           className="p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/70 hover:border-zinc-700 transition-colors flex flex-col gap-1.5"
                         >
                           <div className="flex items-center justify-between text-xs">
